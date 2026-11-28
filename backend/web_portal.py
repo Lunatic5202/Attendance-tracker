@@ -21,7 +21,7 @@ from backend.web_portal_auth import (
     clear_session, company_email, configured, current_identity, digest, hr_email, origin,
     router as auth_router,
 )
-from backend.web_portal_storage import first, query, write
+from backend.web_portal_storage import audit_write, first, query, write
 
 router = APIRouter(prefix="/portal", include_in_schema=False)
 router.include_router(auth_router)
@@ -102,7 +102,7 @@ def account_state(identity):
     return tracker_profile(row), False
 
 
-def invite(body):
+def invite(identity, body):
     employee_id = text(body, "employee_id", 61)
     email = company_email(body.get("email"))
     required(EMPLOYEE_ID.fullmatch(employee_id) and email, 400, "Enter an employee ID and a @btprojects.co.in email.")
@@ -111,7 +111,8 @@ def invite(body):
     required(not other, 409, "That company email is already assigned to an employee.")
     code = secrets.token_hex(24)
     try:
-        result = write(
+        result = audit_write(
+            identity, "invite_issued", employee_id,
             """INSERT INTO portal_accounts (employee_id,email,invite_hash,invite_expires)
                 VALUES (?,?,?,?) ON CONFLICT(employee_id) DO UPDATE SET email=excluded.email,
                 invite_hash=excluded.invite_hash,invite_expires=excluded.invite_expires
@@ -160,7 +161,7 @@ def tasks(employee_id=None):
     return records
 
 
-def publish_slip(employee_id, body, now):
+def publish_slip(identity, employee_id, body, now):
     period = text(body, "period", 8)
     earnings, deductions = body.get("earnings"), body.get("deductions")
     required(
@@ -169,7 +170,8 @@ def publish_slip(employee_id, body, now):
         400, "Check the pay period and amounts.",
     )
     payroll = encrypt_text(json.dumps({"earnings": earnings, "deductions": deductions, "notes": text(body, "notes", 2000)}))
-    created = write(
+    created = audit_write(
+        identity, "slip_published", employee_id,
         """INSERT INTO portal_slips VALUES (?,?,?,?) ON CONFLICT(employee_id,period) DO NOTHING""",
         employee_id, period, payroll, now,
     )
@@ -177,7 +179,10 @@ def publish_slip(employee_id, body, now):
     return {"ok": True}
 
 
-def admin_api(path, method, body):
+def admin_api(identity, path, method, body):
+    if (path, method) == ("audit", "GET"):
+        return query("""SELECT actor_email,action,employee_id,occurred_at FROM portal_audit
+            ORDER BY occurred_at DESC,id DESC LIMIT 50""")
     if (path, method) == ("employees", "GET"):
         roster = query("SELECT employee_id, directory_id IS NOT NULL AS linked, suspended FROM portal_accounts ORDER BY employee_id")
         for item in roster:
@@ -185,7 +190,7 @@ def admin_api(path, method, body):
             item["name"] = tracker_profile(row)["name"] if row else item["employee_id"]
         return roster
     if (path, method) == ("invite", "POST"):
-        return invite(body)
+        return invite(identity, body)
     if (path, method) == ("tasks", "GET"):
         entries = tasks()
         names = {}
@@ -204,14 +209,15 @@ def admin_api(path, method, body):
     if path == "access":
         suspended = body.get("suspended")
         required(isinstance(suspended, bool), 400, "Choose an access status.")
-        write(
+        audit_write(
+            identity, "access_suspended" if suspended else "access_restored", employee_id,
             "UPDATE portal_accounts SET suspended=?,invite_hash=NULL,invite_expires=NULL WHERE employee_id=?",
             int(suspended), employee_id,
         )
         return {"ok": True}
     now = int(time.time())
     if path == "slips":
-        return publish_slip(employee_id, body, now)
+        return publish_slip(identity, employee_id, body, now)
     title, due, priority = text(body, "title", 140), text(body, "due", 11), body.get("priority")
     try:
         valid_date = date.fromisoformat(due).isoformat() == due
@@ -263,7 +269,7 @@ def dispatch(request, path, body):
     admin = identity["email"] == hr_email()
     if path.startswith("admin/"):
         required(admin, 403, "HR access required.")
-        return admin_api(path.removeprefix("admin/"), method, body)
+        return admin_api(identity, path.removeprefix("admin/"), method, body)
     profile, suspended = account_state(identity)
     if (path, method) == ("me", "GET"):
         return {"employee": profile, "suspended": suspended, "email": identity["email"], "admin": admin, "trackerConfigured": True}

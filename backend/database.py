@@ -338,16 +338,31 @@ def _jsonable(value):
     return value
 
 
+# Only durable portal data. Restoring a backup requires fresh sign-in and
+# pending invitations must be reissued by HR.
+PORTAL_BACKUP_COLUMNS = {
+    "portal_accounts": ("employee_id", "directory_id", "email", "suspended"),
+    "portal_todos": ("id", "directory_id", "title", "done", "created_at"),
+    "portal_tasks": ("id", "employee_id", "title", "description", "due", "priority", "status", "created_at"),
+    "portal_slips": ("employee_id", "period", "payroll", "published_at"),
+    "portal_audit": ("id", "actor_id", "actor_email", "action", "employee_id", "occurred_at"),
+}
+
+
 def export_snapshot() -> dict:
-    """Return the stored rows of every table, for backups."""
-    tables = [table for table, _fields in _LEGACY_TABLES]
-    tables.append("field_visits")
-    if using_postgres():
-        tables.extend(("face_templates", "face_registry"))
+    """Export the durable tracker and portal rows from a single snapshot."""
+    tables = {table: "*" for table, _fields in _LEGACY_TABLES}
+    tables["field_visits"] = "*"
+    postgres = using_postgres()
+    if postgres:
+        tables.update({"face_templates": "*", "face_registry": "*"})
+        tables.update({table: ", ".join(columns) for table, columns in PORTAL_BACKUP_COLUMNS.items()})
     snapshot = {}
     with get_conn() as conn:
-        for table in tables:
-            rows = conn.execute(f"SELECT * FROM {table}").fetchall()
+        if postgres:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        for table, columns in tables.items():
+            rows = conn.execute(f"SELECT {columns} FROM {table}").fetchall()
             snapshot[table] = [_jsonable(dict(row)) for row in rows]
     return snapshot
 
