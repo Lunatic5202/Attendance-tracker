@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field, field_validator
 import logging
 
 from backend import attendance, backup_sync, database as db, excel_sync, onedrive, scheduler, security
-from backend import phone_checkin, seed_data
+from backend import phone_checkin, seed_data, web_portal, web_portal_storage
 from backend.attendance import AttendanceError
 from backend.portal_auth import require_portal_signature
 from backend.face_recognition import engine
@@ -52,6 +52,7 @@ DATA_DIR = BASE_DIR / "data"
 _MAX_IMAGE_BYTES = 8_000_000
 
 app = FastAPI(title="Face Attendance Tracker", version="0.1.0")
+app.include_router(web_portal.router)
 
 ALLOWED_ORIGINS = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "http://localhost:8000").split(",") if o.strip()]
 
@@ -70,7 +71,15 @@ async def _cache_headers(request: Request, call_next):
     build, so a cached copy points at deleted bundles -> blank white page).
     Assets under /assets are content-hashed, so cache them forever."""
     response = await call_next(request)
-    if request.url.path.startswith("/api/portal/"):
+    if request.url.path == "/portal" or request.url.path.startswith("/portal/"):
+        response.headers.update({
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+            "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+            "Content-Security-Policy": "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+        })
+    elif request.url.path.startswith("/api/portal/"):
         response.headers["Cache-Control"] = "no-store"
     elif request.url.path.startswith("/assets/"):
         response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
@@ -82,6 +91,7 @@ async def _cache_headers(request: Request, call_next):
 @app.on_event("startup")
 def _startup() -> None:
     store.init()
+    web_portal_storage.init()
     seed_data.seed_employees(engine)
     scheduler.spawn()
 

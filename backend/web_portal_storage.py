@@ -1,0 +1,70 @@
+"""Storage owned by the BT Projects employee portal."""
+
+from contextlib import contextmanager
+
+from backend import database
+
+
+@contextmanager
+def connection():
+    conn = database.get_conn()
+    try:
+        yield conn
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def query(sql, *params):
+    with connection() as conn:
+        return [dict(row) for row in conn.execute(sql, params).fetchall()]
+
+
+def first(sql, *params):
+    with connection() as conn:
+        row = conn.execute(sql, params).fetchone()
+        return dict(row) if row else None
+
+
+def write(sql, *params):
+    with connection() as conn:
+        return conn.execute(sql, params).rowcount
+
+
+def init():
+    with connection() as conn:
+        statements = (
+            """CREATE TABLE IF NOT EXISTS portal_accounts (
+                employee_id TEXT PRIMARY KEY, directory_id TEXT UNIQUE, email TEXT NOT NULL UNIQUE,
+                invite_hash TEXT UNIQUE, invite_expires BIGINT, suspended INTEGER NOT NULL DEFAULT 0
+            )""",
+            """CREATE TABLE IF NOT EXISTS portal_todos (
+                id TEXT PRIMARY KEY, directory_id TEXT NOT NULL, title TEXT NOT NULL,
+                done INTEGER NOT NULL DEFAULT 0, created_at BIGINT NOT NULL
+            )""",
+            """CREATE TABLE IF NOT EXISTS portal_tasks (
+                id TEXT PRIMARY KEY, employee_id TEXT NOT NULL REFERENCES portal_accounts(employee_id),
+                title TEXT NOT NULL, description TEXT NOT NULL, due TEXT NOT NULL, priority TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'To do', created_at BIGINT NOT NULL
+            )""",
+            """CREATE TABLE IF NOT EXISTS portal_slips (
+                employee_id TEXT NOT NULL REFERENCES portal_accounts(employee_id), period TEXT NOT NULL,
+                payroll TEXT NOT NULL, published_at BIGINT NOT NULL, PRIMARY KEY (employee_id, period)
+            )""",
+            """CREATE TABLE IF NOT EXISTS portal_auth_flows (
+                browser_hash TEXT NOT NULL, state_hash TEXT NOT NULL, flow TEXT NOT NULL, expires BIGINT NOT NULL,
+                PRIMARY KEY (browser_hash, state_hash)
+            )""",
+            """CREATE TABLE IF NOT EXISTS portal_sessions (
+                session_hash TEXT PRIMARY KEY, directory_id TEXT NOT NULL, email TEXT NOT NULL, expires BIGINT NOT NULL
+            )""",
+            "CREATE INDEX IF NOT EXISTS portal_flows_expiry ON portal_auth_flows(expires)",
+            "CREATE INDEX IF NOT EXISTS portal_sessions_expiry ON portal_sessions(expires)",
+            "CREATE INDEX IF NOT EXISTS portal_todos_owner ON portal_todos(directory_id, created_at)",
+            "CREATE INDEX IF NOT EXISTS portal_tasks_owner ON portal_tasks(employee_id, due)",
+        )
+        for statement in statements:
+            conn.execute(statement)

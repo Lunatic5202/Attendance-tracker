@@ -709,3 +709,9 @@ The repository includes a Docker deployment definition and a Render blueprint. P
 The repository's Render blueprint configures YuNet detection and SFace recognition. Enrollment is intended to be additive: adding samples should not evict existing samples. Confirm the live environment's `FACE_MAX_TEMPLATES`, detector and threshold settings before changing them; local defaults and deployment values may differ.
 
 For deployment checks, verify `/api/health`, camera permissions/origin, administrator login, employee enrollment, check-in/check-out and field-visit flows. A successful health response alone does not prove browser camera capture or recognition works on every kiosk.
+
+### BT Projects employee portal
+
+The portal is served at `/portal/` and uses the existing attendance database. Employees sign into the single BT Projects Microsoft Entra tenant. The portal requires a Microsoft Graph member profile with a primary email ending in exactly `@btprojects.co.in`, then matches an HR invitation to that address and binds it to the Microsoft account's stable directory ID.
+
+In the BT Projects Entra tenant, register a single-tenant **Web** app with redirect URI `https://attendance-tracker-v4sa.onrender.com/portal/auth/callback`. Grant delegated Microsoft Graph **User.Read**. Set the app ID and client secret as `PORTAL_ENTRA_CLIENT_ID` and `PORTAL_ENTRA_CLIENT_SECRET` in the Render service environment, then deploy. The initial HR account is `intern@btprojects.co.in`. The portal fails closed until Microsoft configuration is present. Sign-in holds an encrypted, one-use authorization flow server-side and issues a time-limited, secure session cookie. The underlying kiosk remains at its current address.
