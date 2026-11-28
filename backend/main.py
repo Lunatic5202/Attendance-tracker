@@ -14,11 +14,10 @@ from dotenv import load_dotenv  # noqa: E402  (must run before backend imports)
 load_dotenv(BASE_DIR / ".env")
 
 import base64
-import hmac
 import io
 
 import numpy as np
-from fastapi import Cookie, Depends, FastAPI, File, Header, HTTPException, Query, Request, Response, UploadFile
+from fastapi import Cookie, Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -29,6 +28,7 @@ import logging
 from backend import attendance, backup_sync, database as db, excel_sync, onedrive, scheduler, security
 from backend import phone_checkin, seed_data
 from backend.attendance import AttendanceError
+from backend.portal_auth import require_portal_signature
 from backend.face_recognition import engine
 from backend.limits import client_identity, login_limiter, phone_limiter, scan_limiter
 from backend.store import store
@@ -268,13 +268,9 @@ def admin_session(_: bool = Depends(require_admin)):
 # --------------------------------------------------------------------------
 # Employee portal integration
 # --------------------------------------------------------------------------
-def require_portal_token(authorization: str | None = Header(None)) -> None:
-    token = os.getenv("ATTENDANCE_PORTAL_TOKEN", "").strip()
-    if len(token) < 32:
-        raise HTTPException(503, "Employee portal integration is disabled.")
-    expected = f"Bearer {token}".encode("utf-8")
-    if not hmac.compare_digest((authorization or "").encode("utf-8"), expected):
-        raise HTTPException(401, "Employee portal credentials required.")
+@app.get("/api/portal/status", dependencies=[Depends(require_portal_signature)], include_in_schema=False)
+def portal_status():
+    return {"status": "ok"}
 
 
 def portal_employee(employee_id: str) -> dict:
@@ -290,12 +286,12 @@ def portal_employee(employee_id: str) -> dict:
     }
 
 
-@app.get("/api/portal/employees/{employee_id}/profile", dependencies=[Depends(require_portal_token)])
+@app.get("/api/portal/employees/{employee_id}/profile", dependencies=[Depends(require_portal_signature)])
 def portal_profile(employee_id: str):
     return portal_employee(employee_id)
 
 
-@app.get("/api/portal/employees/{employee_id}/attendance", dependencies=[Depends(require_portal_token)])
+@app.get("/api/portal/employees/{employee_id}/attendance", dependencies=[Depends(require_portal_signature)])
 def portal_attendance(employee_id: str):
     portal_employee(employee_id)
     office = []
