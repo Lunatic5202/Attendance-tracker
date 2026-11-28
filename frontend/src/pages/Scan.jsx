@@ -6,7 +6,8 @@ import { toast } from '../components/Toast'
 
 const actions = {
   'CHECK-IN': { label: 'Check-In', cls: 'in', icon: '→' },
-  DETECTED: { label: 'Employee Detected', cls: 'warn', icon: '◎' },
+  RECORDING: { label: 'Recording Attendance', cls: 'warn', icon: '◎' },
+  RATE_LIMITED: { label: 'Scan Paused', cls: 'warn', icon: '⏱' },
   NO_FACE: { label: 'Ready for Next Person', cls: 'idle', icon: '◎' },
   'CHECK-OUT': { label: 'Check-Out', cls: 'out', icon: '→' },
   VISIT: { label: 'Visit Logged', cls: 'in', icon: '→' },
@@ -24,7 +25,6 @@ const actions = {
 const star = () => new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true })
 
 const IDLE_SLEEP_MS = 30 * 1000
-const PROMPT_MS = 20 * 1000
 const CONFIRM_MS = 5200
 
 export default function Scan() {
@@ -33,20 +33,18 @@ export default function Scan() {
   const [camError, setCamError] = useState(null)
   const [last, setLast] = useState(null)
   const [confirmation, setConfirmation] = useState(null)
-  const [detected, setDetected] = useState(null)
-  const [processing, setProcessing] = useState(false)
   const [phoneAllowed, setPhoneAllowed] = useState(true)
   const [log, setLog] = useState([
     { t: 'SYS', s: 'attendance relay online — awaiting camera frames…', tone: '' },
   ])
   const lock = useRef(false)
   const confirmationRef = useRef(null)
-  const detectedRef = useRef(null)
-  const pendingFramesRef = useRef(null)
-  const blockedEmployeeRef = useRef(null)
+  const scanningRef = useRef(true)
+  const recordedFaces = useRef(new Set())
+  const retryAt = useRef(0)
   const noFaceStreakRef = useRef(0)
+  const waitingForMotion = useRef(false)
   const confirmationTimer = useRef(null)
-  const promptTimer = useRef(null)
   const audioContextRef = useRef(null)
   const logBox = useRef(null)
   const asleepRef = useRef(false)
@@ -67,6 +65,7 @@ export default function Scan() {
   }, [])
 
   const onMotion = useCallback(() => {
+    waitingForMotion.current = false
     poke()
     if (asleepRef.current) setAsleep(false)
   }, [poke])
@@ -85,112 +84,61 @@ export default function Scan() {
 
   useEffect(() => () => {
     clearTimeout(confirmationTimer.current)
-    clearTimeout(promptTimer.current)
     audioContextRef.current?.close().catch(() => {})
   }, [])
 
   const pushLog = (t, s, tone = '') =>
     setLog((cur) => [...cur.slice(-29), { t, s, tone }])
 
-  // The recognition prompt waits for a button, but not forever: it expires so a
-  // kiosk left alone returns to idle, and the same face is not re-prompted
-  // until it has left the frame.
-  const clearPrompt = () => {
-    clearTimeout(promptTimer.current)
-    detectedRef.current = null
-    pendingFramesRef.current = null
-    setDetected(null)
-  }
-
-  const dismissPrompt = (why) => {
-    const id = detectedRef.current?.employee?.id
-    if (id) blockedEmployeeRef.current = id
-    clearPrompt()
-    if (why) pushLog('VERIFY', why, 'err-line')
-  }
-
-  const showPrompt = (result) => {
-    const same = detectedRef.current?.employee?.id === result.employee?.id
-    detectedRef.current = result
-    setDetected(result)
-    if (!same) {
-      clearTimeout(promptTimer.current)
-      const expire = () => {
-        if (lock.current) { promptTimer.current = setTimeout(expire, 1500); return }
-        dismissPrompt('prompt timed out — step away and back to retry')
-      }
-      promptTimer.current = setTimeout(expire, PROMPT_MS)
-    }
-  }
-
-  // Recognition only: hold the detected employee on screen until they choose an action.
-  // A completed employee stays blocked until the camera sees them leave the frame.
+  // One action per employee while the camera is occupied. Require two clear
+  // bursts before rearming so a missed detection cannot end a new session.
   const runScan = useCallback(async (frames) => {
-    if (lock.current || asleepRef.current || confirmationRef.current || !frames?.length) return
+    if (!scanningRef.current || lock.current || asleepRef.current || confirmationRef.current
+        || waitingForMotion.current || Date.now() < retryAt.current || !frames?.length) return
     lock.current = true
+    const activityAtCapture = lastActivity.current
+    let recordingEmployee
     try {
-      const result = await api.scan(frames, undefined, undefined)
-      if (result.action === 'DETECTED') {
-        noFaceStreakRef.current = 0
-        const employeeId = result.employee?.id
-        if (employeeId && blockedEmployeeRef.current === employeeId) return
-        pendingFramesRef.current = frames
-        showPrompt(result)
-        setLast({ action: 'DETECTED', employee: result.employee, message: result.message, time: star() })
-      } else {
-        if (result.action === 'NO_FACE') {
-          noFaceStreakRef.current += 1
-          if (noFaceStreakRef.current >= 2) blockedEmployeeRef.current = null
-          clearPrompt()
-        } else if (result.action === 'UNKNOWN' || result.action === 'LOW_QUALITY') {
-          noFaceStreakRef.current = 0
-          clearPrompt()
-        }
-        handleResult(result)
-      }
-    } catch (e) {
-      const result = e.data || { action: 'UNKNOWN', message: e.message }
+      const result = await api.scan(frames)
       if (result.action === 'NO_FACE') {
         noFaceStreakRef.current += 1
-        if (noFaceStreakRef.current >= 2) blockedEmployeeRef.current = null
+        if (noFaceStreakRef.current >= 2) {
+          recordedFaces.current.clear()
+          waitingForMotion.current = lastActivity.current === activityAtCapture
+        }
+        handleResult(result)
+        return
       }
-      if (result.action === 'UNKNOWN' || result.action === 'LOW_QUALITY' || result.action === 'NO_FACE') {
-        if (result.action !== 'NO_FACE') noFaceStreakRef.current = 0
-        clearPrompt()
+
+      noFaceStreakRef.current = 0
+      if (result.action !== 'DETECTED') {
+        handleResult(result)
+        return
+      }
+      const employeeId = result.employee?.id
+      const nextAction = result.suggested_action
+      if (!employeeId || !['check-in', 'check-out'].includes(nextAction)
+          || recordedFaces.current.has(employeeId) || !scanningRef.current) return
+
+      // Submit the server's explicit action. A stale result cannot toggle a
+      // session that was updated elsewhere while recognition was running.
+      recordingEmployee = employeeId
+      recordedFaces.current.add(employeeId)
+      setLast({ action: 'RECORDING', employee: result.employee, time: star() })
+      handleResult(await api.scan(frames, nextAction, employeeId))
+    } catch (error) {
+      noFaceStreakRef.current = 0
+      const result = error.data?.action ? error.data : { action: 'UNKNOWN', message: error.message }
+      if (error.status === 429) {
+        retryAt.current = Date.now() + 1000 * (error.retryAfter || 5)
+        // A 429 always precedes any write. It is safe to try this face again.
+        if (recordingEmployee) recordedFaces.current.delete(recordingEmployee)
       }
       handleResult(result)
     } finally {
       lock.current = false
     }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
-
-  async function chooseAction(action) {
-    const prompt = detectedRef.current
-    const frames = pendingFramesRef.current
-    if (lock.current || !prompt?.employee?.id || !frames?.length) return
-    lock.current = true
-    setProcessing(true)
-    try {
-      const result = await api.scan(frames, undefined, action)
-      blockedEmployeeRef.current = prompt.employee.id
-      noFaceStreakRef.current = 0
-      clearPrompt()
-      handleResult(result)
-    } catch (e) {
-      const result = e.data || { action: 'UNKNOWN', message: e.message }
-      handleResult(result)
-      if (result.action === 'ALREADY_CHECKED_IN') {
-        detectedRef.current = { ...prompt, suggested_action: 'check-out' }
-        setDetected(detectedRef.current)
-      } else if (result.action === 'NOT_CHECKED_IN') {
-        detectedRef.current = { ...prompt, suggested_action: 'check-in' }
-        setDetected(detectedRef.current)
-      }
-    } finally {
-      setProcessing(false)
-      lock.current = false
-    }
-  }
 
   function closeConfirmation() {
     clearTimeout(confirmationTimer.current)
@@ -321,11 +269,16 @@ export default function Scan() {
       <div className="page-head">
         <div>
           <span className="kicker plain">Kiosk // Live Attendance</span>
-          <h1>Face <b>Scan</b></h1>
-          <div className="sub">Stand in front of the camera. Once recognised, choose whether to check in or check out.</div>
+          <h1>Smart <b>Sign In</b></h1>
+          <div className="sub">Look at the camera to check in or out automatically. Step away once your attendance is recorded.</div>
         </div>
         <label className="row" style={{ gap: '0.5rem', cursor: 'pointer' }}>
-          <input type="checkbox" checked={scanning} onChange={(e) => setScanning(e.target.checked)} />
+          <input type="checkbox" checked={scanning} onChange={(e) => {
+            scanningRef.current = e.target.checked
+            waitingForMotion.current = false
+            if (e.target.checked) onMotion()
+            setScanning(e.target.checked)
+          }} />
           <span className="mono" style={{ fontSize: '0.7rem', letterSpacing: '0.14em', color: 'var(--muted)' }}>
             AUTO-SCAN
           </span>
@@ -345,7 +298,7 @@ export default function Scan() {
             burst={3}
           />
           <div className="cam-caption">
-            <span>{scanning ? 'FACE DETECTION — ACTION REQUIRED' : 'AUTO-SCAN PAUSED'}</span>
+            <span>{scanning ? 'SMART SIGN IN ACTIVE' : 'AUTO-SCAN PAUSED'}</span>
             <span className="mono">{scanning ? 'CAM 01 · LIVE' : 'CAM 01 · PAUSED'}</span>
           </div>
 
@@ -369,7 +322,7 @@ export default function Scan() {
               <span className="rc-time">{last ? last.time : star()}</span>
             </div>
 
-            {detected ? null : last?.employee ? (
+            {last?.employee ? (
               <div className="rc-body">
                 <div className="rc-avatar">{last.employee.name.trim().charAt(0).toUpperCase()}</div>
                 <div className="rc-main">
@@ -392,62 +345,9 @@ export default function Scan() {
               </div>
             )}
 
-            {!detected && last?.message && last.action !== 'CHECK-IN' && last.action !== 'CHECK-OUT' && (
+            {last?.message && last.action !== 'CHECK-IN' && last.action !== 'CHECK-OUT' && (
               <div className="rc-note">{last.message}</div>
             )}
-
-            {detected && (() => {
-              const emp = detected.employee
-              const field = emp.category === 'field'
-              const suggested = detected.suggested_action
-              const since = detected.checked_in_since
-              const status = field
-                ? 'Field staff — each scan logs one visit'
-                : since ? `Checked in since ${fmtTime(since)}` : 'Not currently checked in'
-              return (
-                <div className="detected-panel" role="status" aria-live="polite">
-                  <div className="detected-top">
-                    <div className="detected-kicker"><span className="detected-pulse" /> FACE RECOGNISED</div>
-                    <button type="button" className="prompt-cancel" disabled={processing} onClick={() => dismissPrompt()}>
-                      Not you?
-                    </button>
-                  </div>
-                  <div className="detected-id">
-                    <div className="detected-avatar" aria-hidden="true">{emp.name.trim().charAt(0).toUpperCase()}</div>
-                    <div className="detected-who">
-                      <div className="detected-name">{emp.name}</div>
-                      <div className="detected-meta mono">{emp.id} / {emp.department} · {emp.role || 'staff'}</div>
-                    </div>
-                  </div>
-                  <div className={`prompt-status ${since ? 'on' : ''}`}>{status}</div>
-                  <div className="intent-row">
-                    {field ? (
-                      <button type="button" className="intent-btn in suggested" disabled={processing} onClick={() => chooseAction('check-in')}>
-                        <span className="ib-label">{processing ? 'PROCESSING…' : 'LOG VISIT'}</span>
-                        <span className="ib-hint">Record arrival</span>
-                      </button>
-                    ) : (
-                      <>
-                        <button type="button" className={`intent-btn in ${suggested === 'check-in' ? 'suggested' : 'muted'}`} disabled={processing} onClick={() => chooseAction('check-in')}>
-                          {suggested === 'check-in' && <span className="ib-badge">Suggested</span>}
-                          <span className="ib-label">{processing ? 'PLEASE WAIT…' : 'CHECK IN'}</span>
-                          <span className="ib-hint">{suggested === 'check-out' ? 'Already checked in' : 'Start a session'}</span>
-                        </button>
-                        <button type="button" className={`intent-btn out ${suggested === 'check-out' ? 'suggested' : 'muted'}`} disabled={processing} onClick={() => chooseAction('check-out')}>
-                          {suggested === 'check-out' && <span className="ib-badge">Suggested</span>}
-                          <span className="ib-label">{processing ? 'PLEASE WAIT…' : 'CHECK OUT'}</span>
-                          <span className="ib-hint">{suggested === 'check-in' ? 'Not checked in' : 'End current session'}</span>
-                        </button>
-                      </>
-                    )}
-                  </div>
-                  <div className="prompt-timer" aria-hidden="true" style={{ '--prompt-ms': `${PROMPT_MS}ms` }}>
-                    <span key={emp.id} />
-                  </div>
-                  <div className="detected-foot">Nothing is recorded until you press a button.</div>
-                </div>
-              )
-            })()}
 
             {last?.attendance && (
               <div className="rc-strip">
@@ -481,7 +381,7 @@ export default function Scan() {
       <div className="card tight kiosk-note" style={{ marginTop: '0.65rem' }}>
         <span className="series-tag">Secure kiosk</span>
         <span className="mono" style={{ fontSize: '0.66rem', color: 'var(--muted)', letterSpacing: '0.1em' }}>
-          Only administrator-enrolled faces can create attendance records. Choose Check In or Check Out after recognition. Repeat sessions are supported throughout the day.
+          Office staff check in or out based on their current session. Field staff log a visit. Only enrolled faces can record attendance.
         </span>
       </div>
 
