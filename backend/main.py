@@ -14,10 +14,11 @@ from dotenv import load_dotenv  # noqa: E402  (must run before backend imports)
 load_dotenv(BASE_DIR / ".env")
 
 import base64
+import hmac
 import io
 
 import numpy as np
-from fastapi import Cookie, Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import Cookie, Depends, FastAPI, File, Header, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -69,7 +70,9 @@ async def _cache_headers(request: Request, call_next):
     build, so a cached copy points at deleted bundles -> blank white page).
     Assets under /assets are content-hashed, so cache them forever."""
     response = await call_next(request)
-    if request.url.path.startswith("/assets/"):
+    if request.url.path.startswith("/api/portal/"):
+        response.headers["Cache-Control"] = "no-store"
+    elif request.url.path.startswith("/assets/"):
         response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
     elif response.status_code == 200 and "text/html" in response.headers.get("content-type", ""):
         response.headers["Cache-Control"] = "no-store, must-revalidate"
@@ -260,6 +263,54 @@ def admin_logout(response: Response):
 @app.get("/api/admin/session")
 def admin_session(_: bool = Depends(require_admin)):
     return {"authenticated": True}
+
+
+# --------------------------------------------------------------------------
+# Employee portal integration
+# --------------------------------------------------------------------------
+def require_portal_token(authorization: str | None = Header(None)) -> None:
+    token = os.getenv("ATTENDANCE_PORTAL_TOKEN", "").strip()
+    if len(token) < 32:
+        raise HTTPException(503, "Employee portal integration is disabled.")
+    expected = f"Bearer {token}".encode("utf-8")
+    if not hmac.compare_digest((authorization or "").encode("utf-8"), expected):
+        raise HTTPException(401, "Employee portal credentials required.")
+
+
+def portal_employee(employee_id: str) -> dict:
+    row = store.get_employee(employee_id)
+    if row is None or not row["is_active"]:
+        raise HTTPException(404, "Active employee not found.")
+    return {
+        "id": row["id"],
+        "name": security.decrypt_text(row.get("name")) or "",
+        "department": security.decrypt_text(row.get("department")) or "",
+        "category": attendance.normalise_category(row.get("category")),
+        "is_active": True,
+    }
+
+
+@app.get("/api/portal/employees/{employee_id}/profile", dependencies=[Depends(require_portal_token)])
+def portal_profile(employee_id: str):
+    return portal_employee(employee_id)
+
+
+@app.get("/api/portal/employees/{employee_id}/attendance", dependencies=[Depends(require_portal_token)])
+def portal_attendance(employee_id: str):
+    portal_employee(employee_id)
+    office = []
+    for row in attendance.get_by_employee(employee_id):
+        entry = {key: row.get(key) for key in ("date", "status", "check_in", "check_out", "hours")}
+        entry["sessions"] = [
+            {key: session.get(key) for key in ("check_in", "check_out", "hours")}
+            for session in row["sessions"]
+        ]
+        office.append(entry)
+    visits = [
+        {key: row.get(key) for key in ("date", "visited_at", "source")}
+        for row in attendance.get_visits_by_employee(employee_id)
+    ]
+    return {"office": office, "visits": visits}
 
 
 # --------------------------------------------------------------------------
