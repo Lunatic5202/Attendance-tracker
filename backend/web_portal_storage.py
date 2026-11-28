@@ -1,6 +1,8 @@
 """Storage owned by the BT Projects employee portal."""
 
+import time
 from contextlib import contextmanager
+from uuid import uuid4
 
 from backend import database
 
@@ -34,6 +36,19 @@ def write(sql, *params):
         return conn.execute(sql, params).rowcount
 
 
+def audit_write(identity, action, employee_id, sql, *params):
+    """Commit the HR change and its audit entry together."""
+    with connection() as conn:
+        changed = conn.execute(sql, params).rowcount
+        if changed:
+            conn.execute(
+                """INSERT INTO portal_audit (id,actor_id,actor_email,action,employee_id,occurred_at)
+                    VALUES (?,?,?,?,?,?)""",
+                (str(uuid4()), identity["directory_id"], identity["email"], action, employee_id, int(time.time())),
+            )
+        return changed
+
+
 def init():
     with connection() as conn:
         statements = (
@@ -61,6 +76,11 @@ def init():
             """CREATE TABLE IF NOT EXISTS portal_sessions (
                 session_hash TEXT PRIMARY KEY, directory_id TEXT NOT NULL, email TEXT NOT NULL, expires BIGINT NOT NULL
             )""",
+            """CREATE TABLE IF NOT EXISTS portal_audit (
+                id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, actor_email TEXT NOT NULL,
+                action TEXT NOT NULL, employee_id TEXT NOT NULL, occurred_at BIGINT NOT NULL
+            )""",
+            "CREATE INDEX IF NOT EXISTS portal_audit_recent ON portal_audit(occurred_at, id)",
             "CREATE INDEX IF NOT EXISTS portal_flows_expiry ON portal_auth_flows(expires)",
             "CREATE INDEX IF NOT EXISTS portal_sessions_expiry ON portal_sessions(expires)",
             "CREATE INDEX IF NOT EXISTS portal_todos_owner ON portal_todos(directory_id, created_at)",

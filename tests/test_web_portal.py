@@ -86,9 +86,19 @@ class WorkPortalTests(unittest.TestCase):
         self.assertEqual(self.client.post("/portal/api/admin/slips", headers=self.origin_headers,
             json={"employee_id": "EMP001", "period": "2026-11", "earnings": 3100000, "deductions": 100000}).status_code, 200)
         self.assertTrue(storage.first("SELECT payroll FROM portal_slips")["payroll"].startswith("v1:"))
+        audit = self.client.get("/portal/api/admin/audit").json()
+        self.assertEqual({record["action"] for record in audit}, {"invite_issued", "slip_published"})
+        for item in audit:
+            self.assertEqual(set(item), {"actor_email", "action", "employee_id", "occurred_at"})
+            self.assertEqual(item["actor_email"], "intern@btprojects.co.in")
+        suspended = self.client.patch("/portal/api/admin/access", headers=self.origin_headers,
+                                      json={"employee_id": "EMP002", "suspended": True})
+        self.assertEqual(suspended.status_code, 404)
+        self.assertEqual(len(self.client.get("/portal/api/admin/audit").json()), 2)
         self.assertEqual(self.client.post("/portal/api/activate", headers=self.origin_headers, json={"code": code}).status_code, 400)
         self.sign_in(DIRECTORY_IDS[1], "member@btprojects.co.in")
         self.assertEqual(self.client.get("/portal/api/admin/employees").status_code, 403)
+        self.assertEqual(self.client.get("/portal/api/admin/audit").status_code, 403)
         self.assertEqual(self.client.post("/portal/api/activate", headers=self.origin_headers, json={"code": code}).status_code, 200)
         with patch.object(main.attendance, "get_by_employee", return_value=[]) as tracker:
             self.assertEqual(self.client.get("/portal/api/attendance?employee_id=EMP002").status_code, 200)
@@ -96,3 +106,10 @@ class WorkPortalTests(unittest.TestCase):
         self.assertEqual(self.client.get("/portal/api/slips").json()[0]["earnings"], 3100000)
         storage.write("UPDATE portal_accounts SET suspended=1 WHERE employee_id=?", "EMP001")
         self.assertEqual(self.client.get("/portal/api/slips").status_code, 403)
+        self.sign_in(DIRECTORY_IDS[0], "intern@btprojects.co.in")
+        for suspended in (True, False):
+            changed = self.client.patch("/portal/api/admin/access", headers=self.origin_headers,
+                                       json={"employee_id": "EMP001", "suspended": suspended})
+            self.assertEqual(changed.status_code, 200)
+        self.assertEqual({item["action"] for item in self.client.get("/portal/api/admin/audit").json()},
+                         {"invite_issued", "slip_published", "access_suspended", "access_restored"})

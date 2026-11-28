@@ -32,7 +32,7 @@ const time = value => {
   return (hour % 12 || 12) + ':' + match[2] + (hour < 12 ? ' AM' : ' PM')
 }
 const periodLabel = period => dateLabel(period+'-01',{month:'long',year:'numeric'})
-const state = {profile:null,tasks:[],todos:[],slips:[],attendance:null,attendanceError:'',adminEmployees:[],adminTasks:[],code:'',month:day().slice(0,7),loadErrors:{}}
+const state = {profile:null,tasks:[],todos:[],slips:[],attendance:null,attendanceError:'',adminEmployees:[],adminTasks:[],adminAudit:[],code:'',month:day().slice(0,7),loadErrors:{}}
 const dateLong = {weekday:'long',day:'numeric',month:'long',year:'numeric'}
 const link = (page, text) => `<a class="text-link" href="#${page}">${text}</a>`
 const empty = text => `<div class="empty">${e(text)}</div>`
@@ -56,7 +56,7 @@ async function loadResources() {
   }))
 }
 async function loadAdmin() {
-  const keys = {adminEmployees:'employees',adminTasks:'tasks'}
+  const keys = {adminEmployees:'employees',adminTasks:'tasks',adminAudit:'audit'}
   await Promise.all(Object.entries(keys).map(async ([key,path]) => {
     try {
       state[key] = await request('admin/'+path)
@@ -209,12 +209,17 @@ function adminPage() {
   const assign = `<form data-form="assign" class="stack">${select}<label class="field">Task title<input required name="title" maxlength="140"></label><label class="field">Description<textarea name="description" maxlength="2000"></textarea></label><label class="field">Due date<input required type="date" name="due"></label><label class="field">Priority<select name="priority"><option>Normal</option><option>High</option><option>Low</option></select></label><button class="btn">Assign task</button></form>`
   const publish = `<form data-form="publish" class="stack">${select}<label class="field">Pay month<input required type="month" name="period"></label><label class="field">Gross earnings (₹)<input required type="number" min="0" max="1000000000" step="0.01" name="earnings"></label><label class="field">Deductions (₹)<input required type="number" min="0" step="0.01" name="deductions" value="0"></label><label class="field">Payroll notes<textarea name="notes" maxlength="2000"></textarea></label><button class="btn">Publish salary slip</button></form>`
   const work = state.adminTasks.length ? table(['Task','Employee','Due','Status'],state.adminTasks.map(t=>[e(t.title),e(t.assignee),dateLabel(t.due),badge(t.status)])) : empty('No assigned tasks yet.')
+  const actions = {invite_issued:'Invitation issued', slip_published:'Salary slip published', access_suspended:'Access suspended', access_restored:'Access restored'}
+  const auditTime = new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'})
+  const audit = state.adminAudit.length ? table(['Time (IST)','HR account','Action','Tracker ID'],state.adminAudit.map(item=>[e(auditTime.format(item.occurred_at*1000)),e(item.actor_email),e(actions[item.action] || item.action),e(item.employee_id)])) : empty('No HR activity recorded yet.')
+
   return heading('HR workspace','Link employee accounts, assign work and publish salary slips.')+
     (!state.profile.trackerConfigured ? '<p class="alert">Attendance connection setup is required before employee invitations can be issued.</p>' : '')+
     `<div class="split">${card('Invite an employee','Use the ID from the attendance tracker.',invites)}
     ${card('Employees','Portal account status',alertFor('adminEmployees') || roster)}
     ${card('Assign a task','',assign)}${card('Publish a salary slip','Enter finalized payroll amounts for the pay month.',publish)}
-    ${card('Assigned work','Track progress across employees',alertFor('adminTasks') || work,'','wide')}</div>`
+    ${card('Assigned work','Track progress across employees',alertFor('adminTasks') || work,'','wide')}
+    ${card('HR activity','Latest 50 invites, salary slips and access changes',alertFor('adminAudit') || audit,'','wide')}</div>`
 }
 let noticeTimer
 function notify(message) {
@@ -322,6 +327,7 @@ app.addEventListener('submit',async event=>{
     if (kind==='publish') {
       const cents=value=>Math.round(Number(value)*100)
       await request('admin/slips','POST',{...fields,earnings:cents(fields.earnings),deductions:cents(fields.deductions)})
+      await loadAdmin()
       if (state.profile.employee) state.slips=await request('slips')
       notify('Salary slip published.')
     }
