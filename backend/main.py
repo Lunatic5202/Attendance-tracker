@@ -123,7 +123,8 @@ class ScanRequest(BaseModel):
     image: str | None = Field(None, max_length=4_000_000)  # base64 frame from the browser camera
     images: list[str] | None = Field(None, max_length=6)  # short burst; voted server-side
     employee_id: str | None = None  # explicit id, only honoured by demo engine
-    action: str | None = Field(None, pattern="^(check-in|check-out)$")  # what the person chose on the kiosk
+    action: str | None = Field(None, pattern="^(check-in|check-out)$")
+    expected_employee_id: str | None = Field(None, min_length=1, max_length=60)
 
     @field_validator("images")
     @classmethod
@@ -568,7 +569,7 @@ def departments(_: bool = Depends(require_admin)):
 # --------------------------------------------------------------------------
 @app.post("/api/attendance/scan")
 def scan_attendance(body: ScanRequest, request: Request):
-    """Check in / out for a recognised face. ``action`` says which one the person chose."""
+    """Recognise a face and record an explicit action when supplied."""
     client = client_identity(request)
     allowed, retry_after = scan_limiter.check(client)
     if not allowed:
@@ -618,10 +619,12 @@ def scan_attendance(body: ScanRequest, request: Request):
         raise HTTPException(503, "Face recognition is unavailable; public scanning is disabled.")
 
     try:
-        # Recognition is deliberately separate from recording: the kiosk
-        # highlights the employee and waits for an explicit Check In / Check Out.
+        # Recognition supplies an explicit action to the kiosk without writing attendance.
         if body.action is None:
             return attendance.scan_prompt(employee_id)
+        if body.expected_employee_id is not None and employee_id != body.expected_employee_id:
+            return JSONResponse({"action": "UNKNOWN", "message": "Face changed. Please step back and scan again."},
+                                status_code=409)
         return attendance.record_scan(employee_id, source="face", intent=body.action)
     except AttendanceError as exc:
         return _attendance_error_response(exc)

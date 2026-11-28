@@ -189,6 +189,34 @@ class FaceRoutesTests(unittest.TestCase):
         self.assertEqual(checked_in.json()["action"], "CHECK-IN")
         self.assertEqual(checked_in.json()["employee"]["id"], emp_id)
 
+    def test_smart_scan_records_only_the_expected_employee_and_action(self):
+        reset_buffer()
+        employee_id, label = self._enrolled_employee()
+        body = {"images": [_frame_b64()]}
+        with (
+            patch("backend.main.scan_limiter.check", return_value=(True, 0)),
+            patch("backend.attendance.MIN_CHECKOUT_HOURS", 0),
+            patch.object(engine, "examine", return_value=VERDICT("match", label=label, distance=0.1)),
+        ):
+            first = self.client.post("/api/attendance/scan", json=body).json()
+            self.assertEqual(first["suggested_action"], "check-in")
+            mismatch = self.client.post("/api/attendance/scan", json={
+                **body, "action": first["suggested_action"], "expected_employee_id": "DIFFERENT",
+            })
+            self.assertEqual(mismatch.status_code, 409)
+            self.assertEqual(store.attendance_by_employee(employee_id), [])
+
+            commit = {**body, "action": first["suggested_action"], "expected_employee_id": employee_id}
+            self.assertEqual(self.client.post("/api/attendance/scan", json=commit).json()["action"], "CHECK-IN")
+            stale = self.client.post("/api/attendance/scan", json=commit)
+            self.assertEqual(stale.json()["action"], "ALREADY_CHECKED_IN")
+
+            second = self.client.post("/api/attendance/scan", json=body).json()
+            self.assertEqual(second["suggested_action"], "check-out")
+            commit["action"] = second["suggested_action"]
+            self.assertEqual(self.client.post("/api/attendance/scan", json=commit).json()["action"], "CHECK-OUT")
+            self.assertEqual(len(store.attendance_by_employee(employee_id)), 1)
+
     def test_health_reports_the_active_detector(self):
         res = self.client.get("/api/health")
         self.assertEqual(res.status_code, 200)

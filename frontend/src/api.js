@@ -9,6 +9,7 @@ async function req(path, options = {}) {
   if (!res.ok) {
     const err = new Error(data.message || data.detail || 'Request failed')
     err.status = res.status
+    err.retryAfter = Number(res.headers.get('Retry-After'))
     err.data = data
     throw err
   }
@@ -60,10 +61,10 @@ export const api = {
   },
 
   // Accepts a single frame or a burst; the backend votes across frames.
-  // `action` is what the person chose: 'check-in' or 'check-out'.
-  scan: (images, employeeId, action) => {
+  // The first call recognises the employee. The next confirms that employee and action.
+  scan: (images, action, expectedEmployeeId) => {
     const frames = Array.isArray(images) ? images : [images]
-    return req('/attendance/scan', { method: 'POST', body: JSON.stringify({ images: frames, employee_id: employeeId, action }) })
+    return req('/attendance/scan', { method: 'POST', body: JSON.stringify({ images: frames, expected_employee_id: expectedEmployeeId, action }) })
   },
   // Fallback for people whose face cannot be scanned: registered number + camera snapshot.
   phoneCheckin: (phone, image, action) =>
@@ -76,7 +77,7 @@ export const api = {
     return req(`/attendance/snapshots?${q.toString()}`)
   },
   manual: (employeeId, action) =>
-    req('/attendance/manual', { method: 'POST', body: JSON.stringify({ employee_id: employeeId, action }) }),
+    req('/attendance/manual', { method: 'POST', body: JSON.stringify({ expected_employee_id: expectedEmployeeId, action }) }),
 
   attendance: (date, employeeId) => {
     const q = new URLSearchParams()
