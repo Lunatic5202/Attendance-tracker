@@ -167,7 +167,7 @@ def scan_prompt(employee_id: str) -> dict:
         if is_field(emp):
             suggested = CHECK_IN
         else:
-            row = s.attendance_for(employee_id, db.today_str())
+            row = s.latest_open_attendance(employee_id, db.today_str())
             sessions = _sessions_for(row) if row else []
             active = bool(sessions and sessions[-1].get("check_out") is None)
             suggested = CHECK_OUT if active else CHECK_IN
@@ -204,7 +204,8 @@ def record_scan(
             return _record_visit(s, emp, source)
 
         date, now = db.today_str(), db.now_str()
-        row = s.attendance_for(employee_id, date)
+        row = s.latest_open_attendance(employee_id, date) or s.attendance_for(employee_id, date)
+        record_date = row["date"] if row else date
         public = public_employee(emp)
         session_hours = None
 
@@ -250,7 +251,11 @@ def record_scan(
                         check_in=check_in[:5],
                     )
                 check_in = decrypt_text(sessions[-1]["check_in"])
-                seconds = (_parse_time(now) - _parse_time(check_in)).total_seconds()
+                # Dates are office-local; clock values are UTC. Convert both
+                # clocks to office time before combining with their dates.
+                start = datetime.fromisoformat(record_date + "T" + db.office_time_str(check_in))
+                end = datetime.fromisoformat(date + "T" + db.office_time_str(now))
+                seconds = max(0, (end - start).total_seconds())
                 if MIN_CHECKOUT_HOURS > 0 and seconds < MIN_CHECKOUT_HOURS * 3600:
                     remaining = max(1, int((MIN_CHECKOUT_HOURS * 3600 - seconds + 59) // 60))
                     unlocks_at = (_parse_time(check_in) + timedelta(hours=MIN_CHECKOUT_HOURS)).strftime("%H:%M")
@@ -270,6 +275,7 @@ def record_scan(
                 session_hours = round(max(0, seconds) / 3600, 3)
                 sessions[-1]["check_out"] = encrypt_text(now)
                 sessions[-1]["hours"] = session_hours
+                sessions[-1]["check_out_date"] = date
                 total_hours = round(sum(float(item.get("hours") or 0) for item in sessions), 3)
                 s.set_attendance_sessions(row["id"], json.dumps(sessions), encrypt_text(now), total_hours)
                 action = "CHECK-OUT"
@@ -288,7 +294,7 @@ def record_scan(
                 _mark_checkin()
                 action = "CHECK-IN"
 
-    fresh = fetch_entry(employee_id, date)
+    fresh = fetch_entry(employee_id, record_date)
     return {
         "action": action,
         "message": f"{public['name']} {action.lower()} recorded.",
@@ -370,17 +376,26 @@ def summary(date: str | None = None) -> dict:
     present_today_count = len(rows)
     checked_out = sum(1 for r in rows if r["check_out"])
     late = sum(1 for r in rows if r["status"] == "Late")
-    hours = [r["hours"] for r in rows if r["hours"]]
+    hours = [float(r["hours"] or 0) for r in rows]
     avg_hours = round(sum(hours) / len(hours), 2) if hours else 0.0
     departments = {}
     for department in store.departments(active_only=True):
         name = decrypt_text(department) or "General"
         departments[name] = departments.get(name, 0) + 1
     visits = store.field_visits_by_date(date)
+    roster = [public_employee(e) for e in store.employees() if e.get("is_active")]
+    office = [e for e in roster if not is_field(e)]
+    detail = get_by_date(date)
+    arrived = {r["employee_id"] for r in detail}
+    office_ids = {e["id"] for e in office}
     return {
         "date": date,
         "total_employees": store.count_active_employees(),
         "present_today": present_today_count,
+        "currently_checked_in": present_today_count - checked_out,
+        "office_employees": len(office),
+        "not_recorded": len(office_ids - arrived),
+        "late_at": DEFAULT_LATE_AT,
         "checked_out_today": checked_out,
         "late_today": late,
         "avg_hours": avg_hours,

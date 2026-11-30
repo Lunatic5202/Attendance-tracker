@@ -56,7 +56,11 @@ export default function AttendancePage() {
   }
 
   function exportCsv() {
-    const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`
+    const esc = (v) => {
+      const raw = String(v ?? '')
+      const safe = /^[\s]*[=+\-@]/.test(raw) ? "'" + raw : raw
+      return '"' + safe.replace(/"/g, '""') + '"'
+    }
     const head = ['Date', 'Employee ID', 'Employee', 'Department', 'Check-In', 'Check-Out', 'Sessions', 'Total Hours', 'Status']
     const lines = rows.map((r) =>
       [r.date, r.employee_id, r.name, r.department, r.check_in, r.check_out, (r.sessions || []).map((x) => `${x.check_in || '—'}-${x.check_out || 'ACTIVE'}`).join(' | '), r.hours_fmt || '', r.status]

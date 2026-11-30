@@ -316,6 +316,18 @@ class ReportingSplitTests(CategoryTestCase):
         self.assertEqual(summary["field_staff_seen_today"], 1)
         self.assertEqual(summary["avg_hours"], 0.0)
 
+    def test_open_session_survives_office_midnight(self):
+        emp = add_employee("OF300", "Night shift", "office")
+        with patch.object(db, "today_str", return_value=TODAY), patch.object(db, "now_str", return_value="22:00:00"), patch.object(db, "office_time_str", side_effect=lambda x: x):
+            attendance.record_scan(emp, intent="check-in")
+        with patch.object(db, "today_str", return_value="2026-09-27"), patch.object(db, "now_str", return_value="02:00:00"), patch.object(db, "office_time_str", side_effect=lambda x: x):
+            self.assertEqual(attendance.scan_prompt(emp)["suggested_action"], "check-out")
+            result = attendance.record_scan(emp, intent="check-out")
+        self.assertEqual(result["attendance"]["date"], TODAY)
+        self.assertEqual(result["attendance"]["hours"], 4.0)
+        self.assertEqual(result["attendance"]["sessions"][0]["check_out_date"], "2026-09-27")
+        self.assertEqual(attendance.get_by_date("2026-09-27"), [])
+
     def test_late_threshold_is_0930_by_default(self):
         self.assertEqual(attendance.DEFAULT_LATE_AT, "09:30")
         add_employee("OF201", "Iris Chen", "office")
