@@ -24,7 +24,7 @@ import logging
 import time
 from datetime import datetime, timedelta
 
-from backend import database as db
+from backend import database as db, discrepancies
 from backend.security import decrypt_text, encrypt_text, public_attendance, public_employee, public_visit
 from backend.store import store
 
@@ -167,7 +167,11 @@ def scan_prompt(employee_id: str) -> dict:
         if is_field(emp):
             suggested = CHECK_IN
         else:
-            row = s.latest_open_attendance(employee_id, db.today_str())
+            day = db.today_str()
+            # A missing checkout from a finished office day remains available
+            # to HR, but must not block the next day's automatic check-in.
+            row = (s.attendance_for(employee_id, day) if discrepancies.minimum_hours() > 0
+                   else s.latest_open_attendance(employee_id, day))
             sessions = _sessions_for(row) if row else []
             active = bool(sessions and sessions[-1].get("check_out") is None)
             suggested = CHECK_OUT if active else CHECK_IN
@@ -205,7 +209,9 @@ def record_scan(
             return _record_visit(s, emp, source)
 
         date, now = db.today_str(), db.now_str()
-        row = s.latest_open_attendance(employee_id, date) or s.attendance_for(employee_id, date)
+        row = s.attendance_for(employee_id, date)
+        if discrepancies.minimum_hours() == 0:
+            row = s.latest_open_attendance(employee_id, date) or row
         record_date = row["date"] if row else date
         public = public_employee(emp)
         session_hours = None
@@ -339,10 +345,7 @@ def fetch_entry(employee_id: str, date: str) -> dict | None:
     entry = store.attendance_entry(employee_id, date)
     if entry is None:
         return None
-    entry = public_attendance(entry)
-    if entry["hours"]:
-        entry["hours_fmt"] = _format_hours(entry["hours"])
-    return entry
+    return _decorate(public_attendance(entry))
 
 
 def get_today() -> list[dict]:
@@ -388,12 +391,20 @@ def summary(date: str | None = None) -> dict:
     office = [e for e in roster if not is_field(e)]
     detail = get_by_date(date)
     arrived = {r["employee_id"] for r in detail}
+    missing = sum(r["missing_checkout"] for r in detail)
+    provisional = round(sum(r["provisional_hours"] for r in detail), 3)
+    credited = round(sum(r["credited_hours"] for r in detail), 3)
     office_ids = {e["id"] for e in office}
     return {
         "date": date,
         "total_employees": store.count_active_employees(),
         "present_today": present_today_count,
-        "currently_checked_in": present_today_count - checked_out,
+        "currently_checked_in": sum(not r["check_out"] and not r["missing_checkout"] for r in detail),
+        "missing_checkout_count": missing,
+        "provisional_hours": provisional,
+        "credited_hours": credited,
+        "avg_credited_hours": round(credited / len(detail), 2) if detail else 0.0,
+        "missing_checkout_min_hours": discrepancies.minimum_hours(),
         "office_employees": len(office),
         "not_recorded": len(office_ids - arrived),
         "late_at": DEFAULT_LATE_AT,
@@ -408,6 +419,9 @@ def summary(date: str | None = None) -> dict:
 
 
 def _decorate(entry: dict) -> dict:
+    discrepancies.decorate(entry)
     if entry["hours"]:
         entry["hours_fmt"] = _format_hours(entry["hours"])
+    entry["credited_hours_fmt"] = _format_hours(entry["credited_hours"])
+    entry["provisional_hours_fmt"] = _format_hours(entry["provisional_hours"])
     return entry

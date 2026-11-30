@@ -24,6 +24,8 @@ services:
         sync: false
       - key: MIN_CHECKOUT_HOURS
         value: "0"        # 0 = no minimum before check-out (site visits); raise it to re-enable a work buffer
+      - key: MISSING_CHECKOUT_MIN_HOURS
+        value: "8"        # provisional daily total for missing checkout; 0 preserves overnight scans
       - key: LATE_AT
         value: "09:30"    # fixed office shift start; a later check-in is Late
       - key: OFFICE_TIMEZONE

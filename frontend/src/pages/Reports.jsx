@@ -53,28 +53,28 @@ export default function Reports() {
     {loading && <div className="empty">Loading report…</div>}
     {data && !loading && <>
       <div className="grid cols-4" style={{ marginTop: '1rem' }}>
-        {[['Recorded employee-days', sum('recorded_days')], ['Completed hours', hours(sum('worked_hours'))], ['Late arrivals', sum('late_days')], ['Field visits', sum('visits')]].map(([label, value]) => <div className="card stat" key={label}><span className="kicker plain">{label}</span><div className="num">{value}</div></div>)}
+        {[['Recorded employee-days', sum('recorded_days')], ['Verified hours', hours(sum('worked_hours'))], ['Credited hours', hours(sum('credited_hours'))], ['Missing checkouts', sum('missing_checkouts')], ['Late arrivals', sum('late_days')], ['Field visits', sum('visits')]].map(([label, value]) => <div className="card stat" key={label}><span className="kicker plain">{label}</span><div className="num">{value}</div></div>)}
       </div>
       <h2 className="section-title">Daily calendar</h2>
       <div className="card">
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: '.35rem' }}>
           {data.days.map(d => <div key={d.date} style={{ border: '1px solid var(--line)', borderRadius: '8px', padding: '.45rem', background: d.open ? 'var(--paper)' : 'transparent' }}>
             <strong>{d.date.slice(5)}</strong><div className="muted-cell" style={{ fontSize: '.68rem' }}>{d.arrivals} in · {d.late} late</div><div style={{ fontSize: '.7rem' }}>{hours(d.hours)}</div>
-            {!!d.visits && <div style={{ fontSize: '.7rem' }}>{d.visits} visits</div>}{!!d.open && <span className="badge warn">{d.open} open</span>}
+            {!!d.visits && <div style={{ fontSize: '.7rem' }}>{d.visits} visits</div>}{!!d.open && <span className="badge warn">{d.open} open</span>}{!!d.missing_checkouts && <div className="badge warn">{d.missing_checkouts} missing</div>}
           </div>)}
         </div>
       </div>
       <h2 className="section-title">Employee totals</h2>
-      <div className="tablewrap"><table className="data"><thead><tr><th>Employee</th><th>Department</th><th>Recorded days</th><th>Late</th><th>Worked</th><th>Between sessions</th><th>Open</th><th>Visits</th></tr></thead><tbody>
-        {data.employees.map(p => <tr key={p.employee_id}><td><button className="btn ghost sm" onClick={() => setEmployee(p.employee_id)}>{p.name}</button></td><td>{p.department}</td><td>{p.category === 'field' ? '—' : p.recorded_days}</td><td>{p.category === 'field' ? '—' : p.late_days}</td><td>{p.category === 'field' ? '—' : hours(p.worked_hours)}</td><td>{p.category === 'field' ? '—' : hours(p.between_session_hours)}</td><td>{p.open_sessions}</td><td>{p.visits}</td></tr>)}
+      <div className="tablewrap"><table className="data"><thead><tr><th>Employee</th><th>Department</th><th>Recorded days</th><th>Late</th><th>Verified</th><th>Provisional</th><th>Credited</th><th>Between sessions</th><th>Open</th><th>Missing checkout</th><th>Visits</th></tr></thead><tbody>
+        {data.employees.map(p => <tr key={p.employee_id}><td><button className="btn ghost sm" onClick={() => setEmployee(p.employee_id)}>{p.name}</button></td><td>{p.department}</td><td>{p.category === 'field' ? '—' : p.recorded_days}</td><td>{p.category === 'field' ? '—' : p.late_days}</td><td>{p.category === 'field' ? '—' : hours(p.worked_hours)}</td><td>{p.category === 'field' ? '—' : hours(p.provisional_hours)}</td><td>{p.category === 'field' ? '—' : hours(p.credited_hours)}</td><td>{p.category === 'field' ? '—' : hours(p.between_session_hours)}</td><td>{p.open_sessions}</td><td>{p.missing_checkouts}</td><td>{p.visits}</td></tr>)}
       </tbody></table></div>
       <h2 className="section-title">Session details</h2>
-      <div className="tablewrap"><table className="data"><thead><tr><th>Date</th><th>Employee</th><th>Sessions</th><th>Completed hours</th><th>Between sessions</th><th>Arrival</th></tr></thead><tbody>
-        {data.attendance.map(r => <tr key={r.id}><td>{r.date}</td><td>{r.name}</td><td>{r.sessions.map((s, i) => <div className="mono" key={i}>{fmtTime(s.check_in)} → {s.check_out ? (s.check_out_date && s.check_out_date !== r.date ? s.check_out_date + ' ' : '') + fmtTime(s.check_out) : 'OPEN'}</div>)}</td><td>{hours(r.hours)}</td><td>{hours(r.between_session_hours)}</td><td>{r.status}</td></tr>)}
+      <div className="tablewrap"><table className="data"><thead><tr><th>Date</th><th>Employee</th><th>Sessions</th><th>Verified hours</th><th>Credited hours</th><th>Between sessions</th><th>Arrival / review</th></tr></thead><tbody>
+        {data.attendance.map(r => <tr key={r.id}><td>{r.date}</td><td>{r.name}</td><td>{r.sessions.map((s, i) => <div className="mono" key={i}>{fmtTime(s.check_in)} → {s.check_out ? (s.check_out_date && s.check_out_date !== r.date ? s.check_out_date + ' ' : '') + fmtTime(s.check_out) : r.missing_checkout ? 'MISSING CHECKOUT' : 'OPEN'}</div>)}</td><td>{hours(r.hours)}</td><td>{hours(r.credited_hours)}{r.missing_checkout && <div className="badge warn">Provisional</div>}</td><td>{hours(r.between_session_hours)}</td><td>{r.status}</td></tr>)}
       </tbody></table></div>
       <h2 className="section-title">Field visits</h2>
       <div className="tablewrap"><table className="data"><thead><tr><th>Date</th><th>Employee</th><th>Department</th><th>Time</th><th>Source</th></tr></thead><tbody>{data.visits.map(v => <tr key={v.id}><td>{v.date}</td><td>{v.name}</td><td>{v.department}</td><td>{fmtTime(v.visited_at)}</td><td>{v.source}</td></tr>)}</tbody></table></div>
-      <p className="muted-cell">Hours exclude unfinished sessions. Time between sessions is an observed gap, not approved break time. Overnight hours belong to the check-in date. Excel clock values use UTC; the browser displays local time.</p>
+      <p className="muted-cell">Verified hours exclude unfinished sessions. Past missing checkouts receive a provisional daily minimum of {data.missing_checkout_min_hours} hours when enabled; actual checkout remains blank until HR verifies it. Time between sessions is an observed gap, not approved break time. Overnight hours belong to the check-in date. Excel clock values use UTC; the browser displays local time.</p>
     </>}
   </div>
 }

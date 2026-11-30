@@ -43,13 +43,13 @@ export default function Review() {
   }
 
   return <div className="page">
-    <div className="page-head"><div><span className="kicker plain">Restricted operations</span><h1>Attendance <b>Review</b></h1><p className="sub">Resolve missing checkouts only after verifying the actual departure time. Review flags never close sessions automatically.</p></div><button className="btn ghost sm" disabled={busy} onClick={() => refresh(n => n + 1)}>Refresh</button></div>
+    <div className="page-head"><div><span className="kicker plain">Restricted operations</span><h1>Attendance <b>Review</b></h1><p className="sub">Resolve missing checkouts only after verifying the actual departure time. Missing checkout credit is provisional. Correcting the departure replaces it with verified hours.</p></div><button className="btn ghost sm" disabled={busy} onClick={() => refresh(n => n + 1)}>Refresh</button></div>
     {error && <div className="card" role="alert">{error}</div>}
     {message && <div className="card" role="status">{message}</div>}
     <h2 className="section-title">Open sessions</h2>
     {!live ? <div className="empty">Review data unavailable or loading.</div> : !live.sessions.length ? <div className="empty">No open sessions.</div> :
       <div className="tablewrap"><table className="data"><thead><tr><th>Employee</th><th>Started</th><th>Elapsed</th><th>Status</th><th>Action</th></tr></thead><tbody>
-        {live.sessions.map(row => <tr key={row.attendance_id}><td>{row.name} · {row.employee_id}</td><td>{row.date} · {fmtTime(row.check_in)}</td><td>{Math.round(row.elapsed_hours * 60)} min</td><td>{row.review_needed ? 'Review needed' : 'Open'}</td><td><button className="btn ghost sm" disabled={busy} onClick={() => choose(row)}>Correct checkout</button></td></tr>)}
+        {live.sessions.map(row => <tr key={row.attendance_id}><td>{row.name} · {row.employee_id}</td><td>{row.date} · {fmtTime(row.check_in)}</td><td>{row.missing_checkout ? '—' : Math.round(row.elapsed_hours * 60) + ' min'}</td><td>{row.missing_checkout ? 'Missing checkout · ' + row.credited_hours + 'h credited (provisional)' : row.review_needed ? 'Review needed' : 'Open'}</td><td><button className="btn ghost sm" disabled={busy} onClick={() => choose(row)}>Correct checkout</button></td></tr>)}
       </tbody></table></div>}
     {selected && <form className="card" style={{ marginTop: '1rem' }} onSubmit={submit}>
       <h2>Correct checkout · {selected.name}</h2>
