@@ -7,6 +7,7 @@ import PhoneCheckin from './pages/PhoneCheckin'
 import Employees from './pages/Employees'
 import AttendancePage from './pages/AttendancePage'
 import Reports from './pages/Reports'
+import Review from './pages/Review'
 import AdminLogin from './components/AdminLogin'
 import ErrorBoundary from './components/ErrorBoundary'
 import WakeUpGuard from './components/WakeUpGuard'
@@ -20,6 +21,7 @@ const NAV = [
   { to: 'employees', label: 'Employees' },
   { to: 'attendance', label: 'Records' },
   { to: 'reports', label: 'Reports' },
+  { to: 'review', label: 'HR Review' },
 ]
 
 function readRoute() {
@@ -65,7 +67,7 @@ export default function App() {
       .catch(() => setEngine('offline'))
   }, [])
 
-  const adminRoute = route.startsWith('dashboard') || route.startsWith('employees') || route.startsWith('attendance') || route.startsWith('reports')
+  const adminRoute = route.startsWith('dashboard') || route.startsWith('employees') || route.startsWith('attendance') || route.startsWith('reports') || route.startsWith('review')
 
   const verifySession = useCallback(() => {
     api.adminSession().then(() => setAdmin(true)).catch(() => setAdmin(false))
@@ -84,6 +86,7 @@ export default function App() {
   else if (route.startsWith('employees')) page = <Employees />
   else if (route.startsWith('attendance')) page = <AttendancePage />
   else if (route.startsWith('reports')) page = <Reports />
+  else if (route.startsWith('review')) page = <Review />
   else page = <Scan admin={!!admin} />
 
   if (adminRoute) {

@@ -194,6 +194,21 @@ def _schema() -> list[str]:
         """,
         "CREATE INDEX IF NOT EXISTS idx_attendance_date ON attendance(date)",
         "CREATE INDEX IF NOT EXISTS idx_attendance_employee ON attendance(employee_id)",
+        f"""
+        CREATE TABLE IF NOT EXISTS attendance_corrections (
+            id {identity},
+            employee_id TEXT NOT NULL,
+            attendance_id BIGINT NOT NULL,
+            date TEXT NOT NULL,
+            action TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            before_state TEXT NOT NULL,
+            after_state TEXT NOT NULL,
+            occurred_at TEXT NOT NULL,
+            actor TEXT NOT NULL
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_attendance_corrections_employee ON attendance_corrections(employee_id, id)",
         # Field / ground crew sign in once per visit with no check-out, so this
         # table deliberately has no UNIQUE(employee_id, date) constraint. It is
         # kept apart from `attendance` so the office check-in/out invariant
@@ -353,6 +368,7 @@ def export_snapshot() -> dict:
     """Export the durable tracker and portal rows from a single snapshot."""
     tables = {table: "*" for table, _fields in _LEGACY_TABLES}
     tables["field_visits"] = "*"
+    tables["attendance_corrections"] = "*"
     postgres = using_postgres()
     if postgres:
         tables.update({"face_templates": "*", "face_registry": "*"})

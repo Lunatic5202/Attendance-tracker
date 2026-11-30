@@ -191,6 +191,7 @@ def record_scan(
     """Record one attendance session action; office staff may repeat indefinitely."""
     intent = normalise_intent(intent)
     with store.session() as s:
+        s.lock_employee_for_attendance(employee_id)
         emp = s.get_active_employee(employee_id)
         if emp is None:
             raise AttendanceError("unknown_employee", "No active employee with that id.")

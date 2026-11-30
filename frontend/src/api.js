@@ -97,6 +97,8 @@ export const api = {
   rangeReport: (filters) => req('/reports/range?' + new URLSearchParams(filters)),
   reportExportUrl: (filters) => BASE + '/reports/export?' + new URLSearchParams(filters),
   liveSessions: () => req('/reports/live'),
+  corrections: () => req('/attendance/corrections'),
+  correctCheckout: (body) => req('/attendance/corrections', { method: 'POST', body: JSON.stringify(body) }),
 
   excelStatus: () => req('/excel/status'),
   excelSync: () => req('/excel/sync', { method: 'POST' }),

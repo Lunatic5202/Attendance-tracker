@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field, field_validator
 import logging
 
 from backend import attendance, backup_sync, database as db, excel_sync, onedrive, scheduler, security
-from backend import phone_checkin, reports, seed_data, web_portal, web_portal_storage
+from backend import corrections, phone_checkin, reports, seed_data, web_portal, web_portal_storage
 from backend.attendance import AttendanceError
 from backend.portal_auth import require_portal_signature
 from backend.face_recognition import engine
@@ -756,6 +756,33 @@ def attendance_report(start: str, end: str, employee_id: str | None = None,
                       department: str | None = None, _: bool = Depends(require_admin)):
     try:
         return reports.range_report(start, end, employee_id, department)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+class CheckoutCorrection(BaseModel):
+    employee_id: str = Field(min_length=1, max_length=60)
+    date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    attendance_id: int = Field(gt=0)
+    expected_check_in: str = Field(pattern=r"^\d{2}:\d{2}:\d{2}$")
+    expected_session_count: int = Field(gt=0)
+    checkout_at: str = Field(min_length=10, max_length=64)
+    reason: str = Field(min_length=5, max_length=500)
+
+
+@app.get("/api/attendance/corrections")
+def correction_history(_: bool = Depends(require_admin)):
+    return corrections.recent()
+
+
+@app.post("/api/attendance/corrections")
+def correct_checkout(body: CheckoutCorrection, _: bool = Depends(require_admin)):
+    try:
+        return corrections.close_missing_checkout(body.employee_id, body.date, body.attendance_id,
+                                                   body.expected_check_in, body.expected_session_count,
+                                                   body.checkout_at, body.reason)
+    except attendance.AttendanceError as exc:
+        raise HTTPException(409, exc.message) from exc
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
