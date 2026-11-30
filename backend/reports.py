@@ -115,6 +115,7 @@ def live_sessions() -> dict:
             continue
         elapsed = _hours(row["date"], sessions[-1]["check_in"], today, now)
         result.append({
+            "attendance_id": row["id"], "session_count": len(sessions),
             "employee_id": row["employee_id"], "name": row["name"], "department": row["department"],
             "date": row["date"], "check_in": sessions[-1]["check_in"], "elapsed_hours": round(elapsed, 3),
             "completed_hours": float(row["hours"] or 0), "active_employee": bool(row["is_active"]),
@@ -137,7 +138,7 @@ def workbook(report: dict) -> bytes:
                                                   "hours", "between_session_hours", "status", "source", "open_session"]),
         ("Sessions", [{"date": r["date"], "employee_id": r["employee_id"], "name": r["name"], **s}
                       for r in report["attendance"] for s in r["sessions"]],
-         ["date", "employee_id", "name", "check_in", "check_out", "check_out_date", "hours"]),
+         ["date", "employee_id", "name", "check_in", "check_out", "check_out_date", "hours", "checkout_source"]),
         ("Field visits", report["visits"], ["date", "employee_id", "name", "department", "visited_at", "source"]),
     ]
     notes = book.create_sheet("Read me")

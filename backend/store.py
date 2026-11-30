@@ -356,6 +356,28 @@ class SQLiteSession:
     def attendance_for(self, employee_id: str, date: str) -> dict | None:
         return _attendance_for(self._conn, employee_id, date)
 
+    def lock_employee_for_attendance(self, employee_id: str) -> None:
+        """Serialize a scan/correction for one employee before reading state."""
+        if db.using_postgres():
+            self._conn.execute("SELECT id FROM employees WHERE id = ? FOR UPDATE", (employee_id,)).fetchone()
+        else:
+            self._conn.execute("BEGIN IMMEDIATE")
+
+    def has_later_attendance(self, employee_id: str, after_day: str, through_day: str) -> bool:
+        return self._conn.execute(
+            "SELECT id FROM attendance WHERE employee_id = ? AND date > ? AND date <= ? LIMIT 1",
+            (employee_id, after_day, through_day),
+        ).fetchone() is not None
+
+    def insert_attendance_correction(self, record: dict) -> None:
+        self._conn.execute(
+            """INSERT INTO attendance_corrections
+               (employee_id, attendance_id, date, action, reason, before_state, after_state, occurred_at, actor)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            tuple(record[k] for k in ("employee_id", "attendance_id", "date", "action", "reason",
+                                      "before_state", "after_state", "occurred_at", "actor")),
+        )
+
     def latest_open_attendance(self, employee_id: str, date: str) -> dict | None:
         row = self._conn.execute(
             "SELECT * FROM attendance WHERE employee_id = ? AND date <= ? AND check_out IS NULL ORDER BY date DESC LIMIT 1",

@@ -146,7 +146,7 @@ export default function Dashboard() {
             </div>
           </div>
 
-          <div className="sec-head" style={{ marginTop: '1.8rem' }}><h2>Live office sessions</h2><button className="btn ghost sm" onClick={() => navigate('reports')}>Reports →</button></div>
+          <div className="sec-head" style={{ marginTop: '1.8rem' }}><h2>Live office sessions</h2><div className="row"><button className="btn ghost sm" onClick={() => navigate('review')}>HR Review →</button><button className="btn ghost sm" onClick={() => navigate('reports')}>Reports →</button></div></div>
           <div className="card">
             {!live ? <p role="status">Live sessions unavailable.</p> : <>
               <p><strong>{live.employees} currently checked in</strong> · {live.review_count} sessions need review</p>

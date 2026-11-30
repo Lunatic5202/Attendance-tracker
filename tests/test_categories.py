@@ -10,7 +10,7 @@ os.environ["ATTENDANCE_DATA"] = tempfile.mkdtemp(prefix="attendance-cat-tests-")
 os.environ["ATTENDANCE_DB"] = os.path.join(os.environ["ATTENDANCE_DATA"], "test.db")
 os.environ.pop("DATABASE_URL", None)
 
-from backend import attendance, database as db, reports
+from backend import attendance, corrections, database as db, reports
 from backend.limits import client_identity
 from backend.security import encrypt_text
 from backend.store import store
@@ -39,6 +39,7 @@ class CategoryTestCase(unittest.TestCase):
     def setUp(self):
         db.init_db()
         with db.get_conn() as conn:
+            conn.execute("DELETE FROM attendance_corrections")
             conn.execute("DELETE FROM field_visits")
             conn.execute("DELETE FROM attendance")
             conn.execute("DELETE FROM employees")
@@ -379,6 +380,24 @@ class RangeReportTests(CategoryTestCase):
             result = reports.range_report(TODAY, TODAY)
         self.assertEqual(result["employees"][0]["worked_hours"], 7)
         self.assertEqual(result["employees"][0]["between_session_hours"], 1)
+
+
+class CorrectionTests(CategoryTestCase):
+    def test_correction_closes_only_expected_session_and_audits(self):
+        emp = add_employee("COR001", "Correction Test", "office")
+        with patch.object(db, "today_str", return_value=TODAY), patch.object(db, "now_str", return_value="09:00:00"):
+            first = attendance.record_scan(emp, intent="check-in")["attendance"]
+        with patch.object(db, "_office_tz", return_value=None):
+            result = corrections.close_missing_checkout(emp, TODAY, first["id"], "09:00:00", 1,
+                                                         TODAY + "T17:00:00+00:00", "Verified departure")
+            self.assertEqual(result["attendance"]["hours"], 8)
+            self.assertEqual(result["attendance"]["sessions"][0]["checkout_source"], "manual-correction")
+            with self.assertRaises(attendance.AttendanceError):
+                corrections.close_missing_checkout(emp, TODAY, first["id"], "09:00:00", 1,
+                                                    TODAY + "T18:00:00+00:00", "Repeated attempt")
+        audit = [r for r in corrections.recent() if r["employee_id"] == emp]
+        self.assertEqual(len(audit), 1)
+        self.assertEqual(audit[0]["reason"], "Verified departure")
 
 
 class ClientIdentityTests(unittest.TestCase):
