@@ -3,6 +3,8 @@ import { api, fmtTime } from '../api'
 import { navigate } from '../App'
 import CameraCapture from '../components/CameraCapture'
 import { toast } from '../components/Toast'
+import KioskVoiceControls, { useKioskVoice } from '../components/KioskVoice'
+import { promptText, resultPrompt } from '../kioskVoice'
 
 const actions = {
   'CHECK-IN': { label: 'Check-In', cls: 'in', icon: '→' },
@@ -32,6 +34,10 @@ const CHECKOUT_PROMPT_MS = 15000
 
 export default function Scan() {
   const [scanning, setScanning] = useState(true)
+  const voice = useKioskVoice()
+  const { say, stop } = voice
+  const [guidance, setGuidance] = useState('ready')
+  const lastMotion = useRef(0)
   const [asleep, setAsleep] = useState(false)
   const [camError, setCamError] = useState(null)
   const [camReady, setCamReady] = useState(false)
@@ -60,6 +66,13 @@ export default function Scan() {
     asleepRef.current = asleep
   }, [asleep])
 
+  useEffect(() => {
+    if (camError && scanning) {
+      setGuidance('camera')
+      say('camera')
+    }
+  }, [camError, scanning, say])
+
   // Hide the phone fallback when an administrator has switched it off.
   useEffect(() => {
     api.health().then((h) => setPhoneAllowed(h.phone_fallback !== false)).catch(() => {})
@@ -71,6 +84,7 @@ export default function Scan() {
 
   const onMotion = useCallback(() => {
     waitingForMotion.current = false
+    lastMotion.current = Date.now()
     poke()
     if (asleepRef.current) setAsleep(false)
   }, [poke])
@@ -111,6 +125,13 @@ export default function Scan() {
         if (noFaceStreakRef.current >= 2) {
           recordedFaces.current.clear()
           waitingForMotion.current = lastActivity.current === activityAtCapture
+          setGuidance('ready')
+        }
+        // Empty frames alone must never cause announcements in an empty office.
+        if (recordedFaces.current.size === 0 && lastMotion.current && Date.now() - lastMotion.current < 3500
+          && noFaceStreakRef.current === 1) {
+          setGuidance('ready')
+          say('ready')
         }
         handleResult(result)
         return
@@ -132,6 +153,8 @@ export default function Scan() {
       if (nextAction === 'check-out') {
         setLast({ action: 'CHECKOUT_PENDING', employee: result.employee, time: star(),
           message: 'Check-out requires confirmation.' })
+        setGuidance('checkout_prompt')
+        say('checkout_prompt', { priority: true })
         openConfirmation({
           kind: 'checkout-prompt',
           employee: result.employee,
@@ -147,7 +170,7 @@ export default function Scan() {
       handleResult(await api.scan(frames, 'check-in', employeeId))
     } catch (error) {
       noFaceStreakRef.current = 0
-      const result = error.data?.action ? error.data : { action: 'UNKNOWN', message: error.message }
+      const result = error.data?.action ? error.data : { action: 'UNKNOWN', message: error.message, voiceKey: 'service' }
       if (error.status === 429) {
         retryAt.current = Date.now() + 1000 * (error.retryAfter || 5)
         // A 429 always precedes any write. It is safe to try this face again.
@@ -169,6 +192,8 @@ export default function Scan() {
     if (current?.kind === 'checkout-prompt') {
       setLast({ action: 'CHECKOUT_CANCELLED', employee: current.employee, time: star(),
         message: 'No check-out recorded. Step away and return to scan again.' })
+      setGuidance('cancelled')
+      say('cancelled', { priority: true })
       pushLog('SCAN', 'Check-out cancelled — no attendance change')
     }
   }
@@ -178,6 +203,7 @@ export default function Scan() {
     if (prompt?.kind !== 'checkout-prompt' || lock.current || !scanningRef.current) return
     lock.current = true
     setCheckoutBusy(true)
+    stop()
     clearTimeout(confirmationTimer.current)
     let result
     try {
@@ -192,7 +218,7 @@ export default function Scan() {
       }
     } catch (error) {
       if (error.status === 429) retryAt.current = Date.now() + 1000 * (error.retryAfter || 5)
-      result = error.data?.action ? error.data : { action: 'UNKNOWN', message: error.message }
+      result = error.data?.action ? error.data : { action: 'UNKNOWN', message: error.message, voiceKey: 'service' }
     } finally {
       lock.current = false
       setCheckoutBusy(false)
@@ -200,7 +226,7 @@ export default function Scan() {
     if (confirmationRef.current !== prompt) return
     confirmationRef.current = null
     setConfirmation(null)
-    handleResult(result)
+    handleResult(result, { checkout: true })
     if (result.action !== 'CHECK-OUT' && result.action !== 'WAIT' && result.action !== 'LOW_QUALITY'
         && result.action !== 'CHECKOUT_TOO_EARLY') {
       toast(result.message || 'Check-out not confirmed. Please scan again.')
@@ -252,6 +278,7 @@ export default function Scan() {
     clearTimeout(confirmationTimer.current)
     confirmationRef.current = data
     setConfirmation(data)
+    // Keep the familiar chime even if the browser blocks speech.
     if (data.kind !== 'checkout-prompt') playConfirmationTone(data.kind, data.late)
     confirmationTimer.current = setTimeout(closeConfirmation,
       data.kind === 'checkout-prompt' ? CHECKOUT_PROMPT_MS : CONFIRM_MS)
@@ -267,6 +294,13 @@ export default function Scan() {
     const now = star()
     setLast({ action, employee: res.employee, attendance: res.attendance, message: res.message, time: now })
     if (res.employee) poke()
+    const key = resultPrompt(res, opts)
+    const priority = ['CHECK-IN', 'CHECK-OUT', 'VISIT'].includes(action) || opts.checkout
+    if (key) setGuidance(key)
+    // A static burst may come from an empty room, and network failures can
+    // occur while nobody is present. Speak those only after recent motion.
+    const presence = lastMotion.current && Date.now() - lastMotion.current < 15000
+    if (key && (priority || !['move', 'service'].includes(key) || presence)) say(key, { priority })
 
     if (action === 'CHECK-IN') {
       // Keep entry completely touchless: tone, result card and toast only.
@@ -276,6 +310,7 @@ export default function Scan() {
     } else if (action === 'VISIT') {
       // Face scans keep their toast; the phone fallback gets the welcome dialog too.
       if (opts.phone) openConfirmation({ kind: 'visit', employee: res.employee, time: now, phone: true })
+      else playConfirmationTone('check-in')
       pushLog('SCAN', `${res.employee?.name} — VISIT @${now}`, 'ok-line')
       toast(`${res.employee?.name} visit logged · ${now}`, { ok: true })
     } else if (action === 'CHECK-OUT') {
@@ -331,6 +366,7 @@ export default function Scan() {
             scanningRef.current = e.target.checked
             waitingForMotion.current = false
             if (e.target.checked) onMotion()
+            else stop()
             setScanning(e.target.checked)
           }} />
           <span className="mono" style={{ fontSize: '0.7rem', letterSpacing: '0.14em', color: 'var(--muted)' }}>
@@ -339,6 +375,10 @@ export default function Scan() {
         </label>
       </div>
 
+      <KioskVoiceControls voice={voice} />
+      <div className="card tight" style={{ marginBottom: '.8rem', fontSize: '1.08rem', fontWeight: 700 }} aria-live="polite">
+        {promptText(guidance, voice.prefs.language)}
+      </div>
       <div className="scan-grid">
         <div className="cam-col">
           <CameraCapture
@@ -447,7 +487,7 @@ export default function Scan() {
             <div className="confirmation-kicker">Currently checked in</div>
             <h2 id="checkout-title">Leaving, <b>{confirmation.employee?.name?.split(' ')[0] || 'there'}</b>?</h2>
             <p className="confirmation-message" id="checkout-desc">
-              Confirm to record your check-out. Stay in front of the camera while we verify your face again. Otherwise, select Stay checked in.
+              {promptText('checkout_prompt', voice.prefs.language)}
             </p>
             {confirmation.checkedInSince && (
               <div className="confirmation-facts">
@@ -455,8 +495,8 @@ export default function Scan() {
               </div>
             )}
             <div className="row" style={{ flexWrap: 'wrap', justifyContent: 'center', gap: '.75rem' }}>
-              <button type="button" autoFocus className="btn ghost confirmation-button" onClick={closeConfirmation} disabled={checkoutBusy}>Stay checked in</button>
-              <button type="button" className="btn bolt confirmation-button" onClick={confirmCheckout} disabled={checkoutBusy}>{checkoutBusy ? 'Verifying…' : 'Confirm check-out'}</button>
+              <button type="button" autoFocus className="btn ghost confirmation-button" onClick={closeConfirmation} disabled={checkoutBusy}>{voice.prefs.language === 'hi-IN' ? 'चेक इन रहें' : voice.prefs.language === 'bn-IN' ? 'চেক ইন থাকুন' : 'Stay checked in'}</button>
+              <button type="button" className="btn bolt confirmation-button" onClick={confirmCheckout} disabled={checkoutBusy}>{checkoutBusy ? 'Verifying…' : voice.prefs.language === 'hi-IN' ? 'चेक आउट की पुष्टि करें' : voice.prefs.language === 'bn-IN' ? 'চেক আউট নিশ্চিত করুন' : 'Confirm check-out'}</button>
             </div>
             {!checkoutBusy && <div className="confirmation-timer" aria-hidden="true" style={{ '--confirm-ms': `${CHECKOUT_PROMPT_MS}ms` }}><span /></div>}
             <div className="confirmation-auto-close">{checkoutBusy ? 'Verifying face and recording…' : 'Cancels automatically after 15 seconds · Esc to cancel'}</div>

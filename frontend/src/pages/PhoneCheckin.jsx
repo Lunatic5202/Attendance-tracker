@@ -3,6 +3,8 @@ import { api, fmtTime } from '../api'
 import { navigate } from '../App'
 import CameraCapture from '../components/CameraCapture'
 import { toast } from '../components/Toast'
+import KioskVoiceControls, { useKioskVoice } from '../components/KioskVoice'
+import { resultPrompt } from '../kioskVoice'
 
 // A deliberately large, touch-first page for people whose face will not scan.
 // Same rules as the face kiosk server-side: the number is matched to an
@@ -24,6 +26,8 @@ function pretty(digits) {
 
 export default function PhoneCheckin() {
   const [allowed, setAllowed] = useState(true)
+  const voice = useKioskVoice()
+  const { say } = voice
   const [digits, setDigits] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
@@ -38,7 +42,13 @@ export default function PhoneCheckin() {
   }, [])
 
   useEffect(() => {
-    api.health().then((h) => setAllowed(h.phone_fallback !== false)).catch(() => {})
+    let alive = true
+    api.health().then((h) => {
+      if (!alive) return
+      setAllowed(h.phone_fallback !== false)
+      if (h.phone_fallback !== false) say('phone_intro')
+    }).catch(() => {})
+    return () => { alive = false }
   }, [])
 
   // Nobody should be left on this page: drift back to the face kiosk when idle.
@@ -83,6 +93,7 @@ export default function PhoneCheckin() {
     if (busy || done) return
     if (digits.length < 6) {
       setError('Please type your full phone number.')
+      say('phone_number')
       return
     }
     poke()
@@ -94,11 +105,13 @@ export default function PhoneCheckin() {
     try {
       res = await api.phoneCheckin(digits, image, action)
     } catch (err) {
-      res = err.data && err.data.action ? err.data : { action: 'UNKNOWN', message: err.message }
+      res = err.data && err.data.action ? err.data : { action: 'UNKNOWN', message: err.message, voiceKey: 'service' }
     } finally {
       setBusy(false)
     }
 
+    const key = resultPrompt(res, { phone: true })
+    if (key) say(key, { priority: true })
     const now = time12()
     const name = res.employee?.name
     if (res.action === 'CHECK-IN' || res.action === 'CHECK-OUT' || res.action === 'VISIT') {
@@ -112,7 +125,7 @@ export default function PhoneCheckin() {
       })
       toast(`${name} ${kind === 'check-out' ? 'checked out' : kind === 'visit' ? 'visit logged' : 'checked in'} · ${now}`, { ok: true })
       clearTimeout(doneTimer.current)
-      doneTimer.current = setTimeout(finish, 6000)
+      doneTimer.current = setTimeout(finish, 9000)
       return
     }
 
@@ -150,6 +163,7 @@ export default function PhoneCheckin() {
         </button>
       </div>
 
+      <KioskVoiceControls voice={voice} />
       {!allowed ? (
         <div className="card phone-off">
           <div className="phone-off-title">Phone check-in is turned off</div>
