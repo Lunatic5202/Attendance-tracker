@@ -10,6 +10,8 @@ const actions = {
   RATE_LIMITED: { label: 'Scan Paused', cls: 'warn', icon: '⏱' },
   NO_FACE: { label: 'Ready for Next Person', cls: 'idle', icon: '◎' },
   'CHECK-OUT': { label: 'Check-Out', cls: 'out', icon: '→' },
+  CHECKOUT_PENDING: { label: 'Confirm Check-Out', cls: 'warn', icon: '?' },
+  CHECKOUT_CANCELLED: { label: 'Still Checked In', cls: 'idle', icon: '◎' },
   VISIT: { label: 'Visit Logged', cls: 'in', icon: '→' },
   UNKNOWN: { label: 'Unknown Face', cls: 'idle', icon: '?' },
   LOW_QUALITY: { label: 'Adjust Camera', cls: 'warn', icon: '◎' },
@@ -26,6 +28,7 @@ const star = () => new Date().toLocaleTimeString('en-IN', { hour: '2-digit', min
 
 const IDLE_SLEEP_MS = 30 * 1000
 const CONFIRM_MS = 5200
+const CHECKOUT_PROMPT_MS = 15000
 
 export default function Scan() {
   const [scanning, setScanning] = useState(true)
@@ -33,6 +36,7 @@ export default function Scan() {
   const [camError, setCamError] = useState(null)
   const [last, setLast] = useState(null)
   const [confirmation, setConfirmation] = useState(null)
+  const [checkoutBusy, setCheckoutBusy] = useState(false)
   const [phoneAllowed, setPhoneAllowed] = useState(true)
   const [log, setLog] = useState([
     { t: 'SYS', s: 'attendance relay online — awaiting camera frames…', tone: '' },
@@ -72,7 +76,7 @@ export default function Scan() {
 
   useEffect(() => {
     const t = setInterval(() => {
-      if (asleepRef.current) return
+      if (asleepRef.current || confirmationRef.current || lock.current) return
       if (Date.now() - lastActivity.current >= IDLE_SLEEP_MS) setAsleep(true)
     }, 3000)
     return () => clearInterval(t)
@@ -84,6 +88,7 @@ export default function Scan() {
 
   useEffect(() => () => {
     clearTimeout(confirmationTimer.current)
+    confirmationRef.current = null
     audioContextRef.current?.close().catch(() => {})
   }, [])
 
@@ -120,12 +125,25 @@ export default function Scan() {
       if (!employeeId || !['check-in', 'check-out'].includes(nextAction)
           || recordedFaces.current.has(employeeId) || !scanningRef.current) return
 
-      // Submit the server's explicit action. A stale result cannot toggle a
-      // session that was updated elsewhere while recognition was running.
-      recordingEmployee = employeeId
+      // One prompt or recording per camera encounter, even if checkout is
+      // cancelled. Rearm only after the existing clear-camera guard.
       recordedFaces.current.add(employeeId)
+      if (nextAction === 'check-out') {
+        setLast({ action: 'CHECKOUT_PENDING', employee: result.employee, time: star(),
+          message: 'Check-out requires confirmation.' })
+        openConfirmation({
+          kind: 'checkout-prompt',
+          employee: result.employee,
+          checkedInSince: result.checked_in_since,
+        })
+        return
+      }
+
+      // Entry (and field visits) remains touchless. Use the server's explicit
+      // action and expected identity; never toggle on a stale recognition.
+      recordingEmployee = employeeId
       setLast({ action: 'RECORDING', employee: result.employee, time: star() })
-      handleResult(await api.scan(frames, nextAction, employeeId))
+      handleResult(await api.scan(frames, 'check-in', employeeId))
     } catch (error) {
       noFaceStreakRef.current = 0
       const result = error.data?.action ? error.data : { action: 'UNKNOWN', message: error.message }
@@ -141,9 +159,51 @@ export default function Scan() {
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   function closeConfirmation() {
+    const current = confirmationRef.current
+    // Once explicitly submitted, do not pretend a request can be cancelled.
+    if (current?.kind === 'checkout-prompt' && lock.current) return
     clearTimeout(confirmationTimer.current)
     confirmationRef.current = null
     setConfirmation(null)
+    if (current?.kind === 'checkout-prompt') {
+      setLast({ action: 'CHECKOUT_CANCELLED', employee: current.employee, time: star(),
+        message: 'No check-out recorded. Step away and return to scan again.' })
+      pushLog('SCAN', 'Check-out cancelled — no attendance change')
+    }
+  }
+
+  async function confirmCheckout() {
+    const prompt = confirmationRef.current
+    if (prompt?.kind !== 'checkout-prompt' || lock.current || !scanningRef.current) return
+    lock.current = true
+    setCheckoutBusy(true)
+    clearTimeout(confirmationTimer.current)
+    let result
+    try {
+      // Reverify the face present NOW, not the frames captured before the
+      // dialog. The backend also checks that it is the expected employee.
+      const frames = await camRef.current?.captureBurst(3)
+      if (confirmationRef.current !== prompt) return
+      if (!scanningRef.current || !frames?.length) {
+        result = { action: 'UNKNOWN', message: 'Camera unavailable or paused. No check-out recorded.' }
+      } else {
+        result = await api.scan(frames, 'check-out', prompt.employee.id)
+      }
+    } catch (error) {
+      if (error.status === 429) retryAt.current = Date.now() + 1000 * (error.retryAfter || 5)
+      result = error.data?.action ? error.data : { action: 'UNKNOWN', message: error.message }
+    } finally {
+      lock.current = false
+      setCheckoutBusy(false)
+    }
+    if (confirmationRef.current !== prompt) return
+    confirmationRef.current = null
+    setConfirmation(null)
+    handleResult(result)
+    if (result.action !== 'CHECK-OUT' && result.action !== 'WAIT' && result.action !== 'LOW_QUALITY'
+        && result.action !== 'CHECKOUT_TOO_EARLY') {
+      toast(result.message || 'Check-out not confirmed. Please scan again.')
+    }
   }
 
   useEffect(() => {
@@ -191,11 +251,9 @@ export default function Scan() {
     clearTimeout(confirmationTimer.current)
     confirmationRef.current = data
     setConfirmation(data)
-    playConfirmationTone(data.kind, data.late)
-    confirmationTimer.current = setTimeout(() => {
-      confirmationRef.current = null
-      setConfirmation(null)
-    }, CONFIRM_MS)
+    if (data.kind !== 'checkout-prompt') playConfirmationTone(data.kind, data.late)
+    confirmationTimer.current = setTimeout(closeConfirmation,
+      data.kind === 'checkout-prompt' ? CHECKOUT_PROMPT_MS : CONFIRM_MS)
   }
 
   // The phone-number fallback now lives on its own tab (#/phone).
@@ -210,13 +268,8 @@ export default function Scan() {
     if (res.employee) poke()
 
     if (action === 'CHECK-IN') {
-      openConfirmation({
-        kind: 'check-in',
-        employee: res.employee,
-        time: now,
-        late: res.attendance?.status === 'Late',
-        phone: opts.phone,
-      })
+      // Keep entry completely touchless: tone, result card and toast only.
+      playConfirmationTone('check-in', res.attendance?.status === 'Late')
       pushLog('SCAN', `${res.employee?.name} — CHECK-IN @${now}`, 'ok-line')
       toast(`${res.employee?.name} checked in · ${now}`, { ok: true })
     } else if (action === 'VISIT') {
@@ -270,7 +323,7 @@ export default function Scan() {
         <div>
           <span className="kicker plain">Kiosk // Live Attendance</span>
           <h1>Smart <b>Sign In</b></h1>
-          <div className="sub">Look at the camera to check in or out automatically. Step away once your attendance is recorded.</div>
+          <div className="sub">Look at the camera to check in automatically. When leaving, confirm check-out on screen.</div>
         </div>
         <label className="row" style={{ gap: '0.5rem', cursor: 'pointer' }}>
           <input type="checkbox" checked={scanning} onChange={(e) => {
@@ -381,11 +434,35 @@ export default function Scan() {
       <div className="card tight kiosk-note" style={{ marginTop: '0.65rem' }}>
         <span className="series-tag">Secure kiosk</span>
         <span className="mono" style={{ fontSize: '0.66rem', color: 'var(--muted)', letterSpacing: '0.1em' }}>
-          Office staff check in or out based on their current session. Field staff log a visit. Only enrolled faces can record attendance.
+          Office staff check in automatically and confirm check-out before leaving. Field staff log a visit. Only enrolled faces can record attendance.
         </span>
       </div>
 
-      {confirmation && (
+      {confirmation?.kind === 'checkout-prompt' && (
+        <div className="confirmation-backdrop" role="dialog" aria-modal="true" aria-labelledby="checkout-title" aria-describedby="checkout-desc" onMouseDown={(e) => e.target === e.currentTarget && closeConfirmation()}>
+          <div className="confirmation-dialog check-out" aria-busy={checkoutBusy}>
+            <button type="button" className="confirmation-close" onClick={closeConfirmation} disabled={checkoutBusy} aria-label="Cancel check-out">×</button>
+            <div className="confirmation-kicker">Currently checked in</div>
+            <h2 id="checkout-title">Leaving, <b>{confirmation.employee?.name?.split(' ')[0] || 'there'}</b>?</h2>
+            <p className="confirmation-message" id="checkout-desc">
+              Confirm to record your check-out. Stay in front of the camera while we verify your face again. Otherwise, select Stay checked in.
+            </p>
+            {confirmation.checkedInSince && (
+              <div className="confirmation-facts">
+                <div><span>Checked in at</span><b>{fmtTime(confirmation.checkedInSince)}</b></div>
+              </div>
+            )}
+            <div className="row" style={{ flexWrap: 'wrap', justifyContent: 'center', gap: '.75rem' }}>
+              <button type="button" autoFocus className="btn ghost confirmation-button" onClick={closeConfirmation} disabled={checkoutBusy}>Stay checked in</button>
+              <button type="button" className="btn bolt confirmation-button" onClick={confirmCheckout} disabled={checkoutBusy}>{checkoutBusy ? 'Verifying…' : 'Confirm check-out'}</button>
+            </div>
+            {!checkoutBusy && <div className="confirmation-timer" aria-hidden="true" style={{ '--confirm-ms': `${CHECKOUT_PROMPT_MS}ms` }}><span /></div>}
+            <div className="confirmation-auto-close">{checkoutBusy ? 'Verifying face and recording…' : 'Cancels automatically after 15 seconds · Esc to cancel'}</div>
+          </div>
+        </div>
+      )}
+
+      {confirmation && confirmation.kind !== 'checkout-prompt' && (
         <div className={`confirmation-backdrop ${confirmation.late ? 'late' : ''}`} role="dialog" aria-modal="true" aria-labelledby="confirmation-title" aria-describedby="confirmation-desc" onMouseDown={(e) => e.target === e.currentTarget && closeConfirmation()}>
           <div className={`confirmation-dialog ${confirmation.kind} ${confirmation.late ? 'is-late' : ''}`}>
             <button className="confirmation-close" onClick={closeConfirmation} aria-label="Close confirmation">×</button>
