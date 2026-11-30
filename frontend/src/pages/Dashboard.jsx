@@ -46,7 +46,8 @@ export default function Dashboard() {
         busy = false
         if (!cancelled) setLoading(false)
       }
-      api.health().then(h => { if (!cancelled) setHealth(h) }).catch(() => { if (!cancelled) setHealth(null) })
+      api.diagnostics().then(h => { if (!cancelled) setHealth(h) }).catch(() => { if (!cancelled) setHealth(null) })
+      api.excelStatus().then(data => { if (!cancelled) setMsync(data) }).catch(() => { if (!cancelled) setMsync(null) })
       api.liveSessions().then(data => { if (!cancelled) setLive(data) }).catch(() => { if (!cancelled) setLive(null) })
     }
     load()
@@ -60,7 +61,7 @@ export default function Dashboard() {
     Promise.all(days.map(day => api.stats(day))).then(data => { if (!cancelled) setWeek(data) }).catch(() => {})
     return () => { cancelled = true; clearInterval(timer) }
   }, [date])
-  useEffect(() => { api.excelStatus().then(setMsync).catch(() => setMsync(null)) }, [])
+
 
   function runSync(kind) {
     setSyncing(true)
@@ -252,14 +253,14 @@ export default function Dashboard() {
               <div>
                 {msync?.configured ? (
                   <>
-                    <div className="strong-cell">Microsoft OneDrive connected</div>
+                    <div className="strong-cell">Microsoft OneDrive configured</div>
                     <div className="muted-cell" style={{ marginTop: '0.2rem' }}>
-                      daily sync {msync.sync_time?.slice(0, 5)} · {msync.folder}/{msync.filename}
+                      daily sync {msync.sync_time?.slice(0, 5)} UTC · {msync.folder}/{msync.filename}
                     </div>
                   </>
                 ) : (
                   <>
-                    <div className="strong-cell">Microsoft sync not configured</div>
+                    <div className="strong-cell">{msync ? 'Microsoft sync not configured' : 'Microsoft sync status unavailable'}</div>
                     <div className="muted-cell" style={{ marginTop: '0.2rem' }}>
                       Set MS_CLIENT_ID / MS_CLIENT_SECRET / MS_TENANT_ID / MS_DRIVE_UPN to push the
                       attendance workbook to Excel and encrypted backups to OneDrive.
@@ -268,20 +269,35 @@ export default function Dashboard() {
                 )}
               </div>
               <div className="row">
-                <button className="btn sm" disabled={syncing} onClick={() => runSync('excel')}>
+                <button className="btn sm" disabled={syncing || !msync?.configured} onClick={() => runSync('excel')}>
                   Sync to Excel
                 </button>
-                <button className="btn sm ghost" disabled={syncing} onClick={() => runSync('backup')}>
+                <button className="btn sm ghost" disabled={syncing || !msync?.configured} onClick={() => runSync('backup')}>
                   Encrypted Backup
                 </button>
               </div>
             </div>
           </div>
 
+          {msync?.configured && <div className="grid cols-2" style={{ marginTop: '1rem' }}>
+            {['excel', 'backup'].map(kind => {
+              const result = msync.runs?.[kind]
+              const lastSuccess = result?.last_success_at
+              const overdue = lastSuccess && Date.now() - new Date(lastSuccess).getTime() > 48 * 3600000
+              const interrupted = result?.status === 'running' && Date.now() - new Date(result.started_at).getTime() > 30 * 60000
+              return <div className="card" key={kind}>
+                <strong>{kind === 'excel' ? 'Excel sync' : 'Encrypted backup'}</strong>
+                <p>Last result: {interrupted ? 'Running for over 30 minutes — review' : result?.status || 'No recorded attempt'}</p>
+                <p className="muted-cell">Last success: {lastSuccess ? new Date(lastSuccess).toLocaleString() : 'Not recorded'}</p>
+                <p className="muted-cell">Scheduled: {msync[kind + '_enabled'] ? 'enabled' : 'disabled'}</p>
+                {overdue && <span className="badge warn">Last success over 48h ago</span>}
+              </div>
+            })}
+          </div>}
           <div className="sec-head" style={{ marginTop: '2rem' }}><h2>System Health</h2></div>
           <div className="card">
-            {health ? <div className="row" style={{ flexWrap: 'wrap', gap: '1rem' }}><span>API responding</span><span>Database: {health.database}</span><span>Face engine: {health.face_engine}</span><span>Encryption: {health.encryption}</span><span>Admin auth: {health.admin_auth ? 'enabled' : 'not configured'}</span></div> : <div role="status">Health endpoint unavailable.</div>}
-            <p className="muted-cell">Camera availability and backup success are not verified by this endpoint.</p>
+            {health ? <div className="row" style={{ flexWrap: 'wrap', gap: '1rem' }}><span>API responding</span><span>Database: {health.database} · {health.database_ok ? 'responding' : 'unreachable'}</span><span>Face engine: {health.recognition_available ? health.face_engine + ' / ' + (health.face_detector || 'unknown detector') : 'unavailable'}</span><span>Encryption: {health.encryption}</span><span>Admin auth: {health.admin_auth ? 'enabled' : 'not configured'}</span></div> : <div role="status">Health endpoint unavailable.</div>}
+            <p className="muted-cell">Camera readiness is checked locally on the kiosk. Backup results are shown above; success does not prove that a restore has been tested.</p>
           </div>
           <div className="row" style={{ marginTop: '1.6rem' }}>
             <button className="btn" onClick={() => navigate('scan')}>Open Live Scan →</button>

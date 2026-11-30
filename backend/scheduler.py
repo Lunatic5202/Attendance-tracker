@@ -13,7 +13,7 @@ import logging
 import os
 from datetime import datetime, time as dtime, timedelta, timezone
 
-from backend import backup_sync, excel_sync, onedrive
+from backend import backup_sync, excel_sync, onedrive, operations
 
 log = logging.getLogger("scheduler")
 
@@ -48,20 +48,20 @@ def _run_tasks() -> None:
     results = {"excel": None, "backup": None}
     if excel_enabled():
         try:
-            excel_sync.sync_to_excel()
+            result = operations.run('excel', excel_sync.sync_to_excel)
         except Exception as exc:
             log.exception("Excel sync failed")
             results["excel"] = str(exc)
         else:
-            results["excel"] = "ok"
+            results["excel"] = "ok" if result.get("ok") else "not completed"
     if backup_enabled():
         try:
-            backup_sync.run_backup()
+            result = operations.run('backup', backup_sync.run_backup)
         except Exception as exc:
             log.exception("Backup sync failed")
             results["backup"] = str(exc)
         else:
-            results["backup"] = "ok"
+            results["backup"] = "ok" if result.get("ok") else "not completed"
     log.info("Daily Microsoft sync finished: %s", results)
 
 

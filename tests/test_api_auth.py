@@ -45,6 +45,7 @@ class ApiAuthTests(unittest.TestCase):
             self.assertEqual(client.get("/api/employees").status_code, 401)
             self.assertEqual(client.get("/api/attendance").status_code, 401)
             self.assertEqual(client.get("/api/reports/live").status_code, 401)
+            self.assertEqual(client.get("/api/diagnostics").status_code, 401)
             self.assertEqual(client.get("/api/attendance/corrections").status_code, 401)
             self.assertEqual(client.get("/api/reports/range?start=2026-09-01&end=2026-09-30").status_code, 401)
             self.assertEqual(client.get("/api/reports/export?start=2026-09-01&end=2026-09-30").status_code, 401)

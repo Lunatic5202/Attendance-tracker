@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field, field_validator
 import logging
 
 from backend import attendance, backup_sync, database as db, excel_sync, onedrive, scheduler, security
-from backend import corrections, phone_checkin, reports, seed_data, web_portal, web_portal_storage
+from backend import corrections, operations, phone_checkin, reports, seed_data, web_portal, web_portal_storage
 from backend.attendance import AttendanceError
 from backend.portal_auth import require_portal_signature
 from backend.face_recognition import engine
@@ -807,6 +807,14 @@ def export_attendance(start: str, end: str, employee_id: str | None = None,
 # --------------------------------------------------------------------------
 # Microsoft 365 sync (Excel export + encrypted data backups)
 # --------------------------------------------------------------------------
+@app.get("/api/diagnostics")
+def diagnostics(_: bool = Depends(require_admin)):
+    result = health()
+    result["database_ok"] = operations.database_ok()
+    result["recognition_available"] = engine.name == "opencv"
+    return result
+
+
 @app.get("/api/excel/status")
 def excel_status(_: bool = Depends(require_admin)):
     return {
@@ -816,13 +824,14 @@ def excel_status(_: bool = Depends(require_admin)):
         "filename": os.getenv("MS_EXCEL_FILENAME", "Attendance.xlsx"),
         "excel_enabled": scheduler.excel_enabled(),
         "backup_enabled": scheduler.backup_enabled(),
+        "runs": operations.status(),
     }
 
 
 @app.post("/api/excel/sync")
 def excel_sync_now(_: bool = Depends(require_admin)):
     try:
-        result = excel_sync.sync_to_excel()
+        result = operations.run("excel", excel_sync.sync_to_excel)
     except onedrive.OneDriveError as exc:
         raise HTTPException(502, str(exc))
     if result.get("disabled"):
@@ -833,7 +842,7 @@ def excel_sync_now(_: bool = Depends(require_admin)):
 @app.post("/api/backup/now")
 def backup_now(_: bool = Depends(require_admin)):
     try:
-        result = backup_sync.run_backup()
+        result = operations.run("backup", backup_sync.run_backup)
     except onedrive.OneDriveError as exc:
         raise HTTPException(502, str(exc))
     if result.get("disabled"):

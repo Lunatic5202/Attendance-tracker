@@ -209,6 +209,16 @@ def _schema() -> list[str]:
         )
         """,
         "CREATE INDEX IF NOT EXISTS idx_attendance_corrections_employee ON attendance_corrections(employee_id, id)",
+        """
+        CREATE TABLE IF NOT EXISTS operations_sync (
+            task TEXT PRIMARY KEY,
+            attempt_id TEXT NOT NULL,
+            status TEXT NOT NULL,
+            started_at TEXT NOT NULL,
+            finished_at TEXT,
+            last_success_at TEXT
+        )
+        """,
         # Field / ground crew sign in once per visit with no check-out, so this
         # table deliberately has no UNIQUE(employee_id, date) constraint. It is
         # kept apart from `attendance` so the office check-in/out invariant

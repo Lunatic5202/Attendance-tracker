@@ -10,7 +10,7 @@ os.environ["ATTENDANCE_DATA"] = tempfile.mkdtemp(prefix="attendance-cat-tests-")
 os.environ["ATTENDANCE_DB"] = os.path.join(os.environ["ATTENDANCE_DATA"], "test.db")
 os.environ.pop("DATABASE_URL", None)
 
-from backend import attendance, corrections, database as db, reports
+from backend import attendance, corrections, database as db, operations, reports
 from backend.limits import client_identity
 from backend.security import encrypt_text
 from backend.store import store
@@ -398,6 +398,27 @@ class CorrectionTests(CategoryTestCase):
         audit = [r for r in corrections.recent() if r["employee_id"] == emp]
         self.assertEqual(len(audit), 1)
         self.assertEqual(audit[0]["reason"], "Verified departure")
+
+
+class OperationsTests(CategoryTestCase):
+    def test_operation_results_keep_previous_success(self):
+        with db.get_conn() as conn:
+            conn.execute("DELETE FROM operations_sync")
+        operations.run("excel", lambda: {"ok": True})
+        first = operations.status()["excel"]
+        self.assertEqual(first["status"], "success")
+        self.assertTrue(first["last_success_at"])
+        operations.run("excel", lambda: {"ok": False, "disabled": True})
+        second = operations.status()["excel"]
+        self.assertEqual(second["status"], "disabled")
+        self.assertEqual(second["last_success_at"], first["last_success_at"])
+
+    def test_operation_failures_do_not_report_success(self):
+        def failure():
+            raise RuntimeError("not uploaded")
+        with self.assertRaises(RuntimeError):
+            operations.run("backup", failure)
+        self.assertEqual(operations.status()["backup"]["status"], "failed")
 
 
 class ClientIdentityTests(unittest.TestCase):
