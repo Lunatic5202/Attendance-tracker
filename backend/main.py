@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field, field_validator
 import logging
 
 from backend import attendance, backup_sync, database as db, excel_sync, onedrive, scheduler, security
-from backend import phone_checkin, seed_data, web_portal, web_portal_storage
+from backend import phone_checkin, reports, seed_data, web_portal, web_portal_storage
 from backend.attendance import AttendanceError
 from backend.portal_auth import require_portal_signature
 from backend.face_recognition import engine
@@ -749,6 +749,32 @@ def get_visits(date: str | None = Query(None), employee_id: str | None = None, _
 @app.get("/api/stats")
 def stats(date: str | None = None, _: bool = Depends(require_admin)):
     return attendance.summary(date)
+
+
+@app.get("/api/reports/range")
+def attendance_report(start: str, end: str, employee_id: str | None = None,
+                      department: str | None = None, _: bool = Depends(require_admin)):
+    try:
+        return reports.range_report(start, end, employee_id, department)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/api/reports/live")
+def live_attendance(_: bool = Depends(require_admin)):
+    return reports.live_sessions()
+
+
+@app.get("/api/reports/export")
+def export_attendance(start: str, end: str, employee_id: str | None = None,
+                      department: str | None = None, _: bool = Depends(require_admin)):
+    try:
+        report = reports.range_report(start, end, employee_id, department)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    name = f"attendance-{report['start']}-{report['end']}.xlsx"
+    return Response(reports.workbook(report), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
 
 
 # --------------------------------------------------------------------------

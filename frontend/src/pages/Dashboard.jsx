@@ -17,6 +17,7 @@ export default function Dashboard() {
   const [health, setHealth] = useState(null)
   const [visits, setVisits] = useState([])
   const [week, setWeek] = useState([])
+  const [live, setLive] = useState(null)
 
   useEffect(() => {
     let cancelled = false
@@ -27,6 +28,7 @@ export default function Dashboard() {
     setVisits([])
     setWeek([])
     setUpdated(null)
+    setLive(null)
     async function load() {
       if (busy || !date) return
       busy = true
@@ -45,6 +47,7 @@ export default function Dashboard() {
         if (!cancelled) setLoading(false)
       }
       api.health().then(h => { if (!cancelled) setHealth(h) }).catch(() => { if (!cancelled) setHealth(null) })
+      api.liveSessions().then(data => { if (!cancelled) setLive(data) }).catch(() => { if (!cancelled) setLive(null) })
     }
     load()
     const timer = setInterval(() => { if (!document.hidden) load() }, 15000)
@@ -143,6 +146,16 @@ export default function Dashboard() {
             </div>
           </div>
 
+          <div className="sec-head" style={{ marginTop: '1.8rem' }}><h2>Live office sessions</h2><button className="btn ghost sm" onClick={() => navigate('reports')}>Reports →</button></div>
+          <div className="card">
+            {!live ? <p role="status">Live sessions unavailable.</p> : <>
+              <p><strong>{live.employees} currently checked in</strong> · {live.review_count} sessions need review</p>
+              <p className="muted-cell">Includes overnight sessions. Review flags do not automatically close attendance.</p>
+              {live.sessions.length > 0 && <div className="tablewrap"><table className="data"><thead><tr><th>Employee</th><th>Department</th><th>Started</th><th>Open for</th><th>Status</th></tr></thead><tbody>
+                {live.sessions.map(s => <tr key={s.employee_id + s.date}><td>{s.name}</td><td>{s.department}</td><td>{s.date} · {fmtTime(s.check_in)}</td><td>{Math.round(s.elapsed_hours * 60)} min</td><td>{s.review_needed ? <span className="badge warn">Review</span> : <span className="badge ok">Open</span>}</td></tr>)}
+              </tbody></table></div>}
+            </>}
+          </div>
           <div className="grid cols-3" style={{ marginTop: '1rem' }}>
             <div className="card stat"><span className="kicker plain">Open Sessions</span><div className="num">{stats.currently_checked_in}</div><span className="hint">for selected date</span></div>
             <div className="card stat"><span className="kicker plain">No Record</span><div className="num">{stats.not_recorded}</div><span className="hint">active office roster · not necessarily absent</span></div>

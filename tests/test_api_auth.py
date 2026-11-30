@@ -44,6 +44,9 @@ class ApiAuthTests(unittest.TestCase):
         with TestClient(app) as client:
             self.assertEqual(client.get("/api/employees").status_code, 401)
             self.assertEqual(client.get("/api/attendance").status_code, 401)
+            self.assertEqual(client.get("/api/reports/live").status_code, 401)
+            self.assertEqual(client.get("/api/reports/range?start=2026-09-01&end=2026-09-30").status_code, 401)
+            self.assertEqual(client.get("/api/reports/export?start=2026-09-01&end=2026-09-30").status_code, 401)
             login = client.post("/api/admin/login", json={"password": "test-admin-password"})
             self.assertEqual(login.status_code, 200)
             self.assertEqual(client.get("/api/employees").status_code, 200)

@@ -10,7 +10,7 @@ os.environ["ATTENDANCE_DATA"] = tempfile.mkdtemp(prefix="attendance-cat-tests-")
 os.environ["ATTENDANCE_DB"] = os.path.join(os.environ["ATTENDANCE_DATA"], "test.db")
 os.environ.pop("DATABASE_URL", None)
 
-from backend import attendance, database as db
+from backend import attendance, database as db, reports
 from backend.limits import client_identity
 from backend.security import encrypt_text
 from backend.store import store
@@ -343,6 +343,42 @@ class ReportingSplitTests(CategoryTestCase):
         ):
             result = attendance.record_scan("OF202")
         self.assertEqual(result["attendance"]["status"], "Late")
+
+
+class RangeReportTests(CategoryTestCase):
+    def test_live_and_report_preserve_overnight_sessions(self):
+        emp = add_employee("OFR01", "=Test name", "office")
+        add_employee("FLR01", "Field Test", "field")
+        with patch.object(db, "today_str", return_value=TODAY), patch.object(db, "now_str", return_value="22:00:00"):
+            attendance.record_scan(emp, intent="check-in")
+        with patch.object(db, "today_str", return_value="2026-09-27"), patch.object(db, "now_str", return_value="02:00:00"), patch.object(db, "office_time_str", side_effect=lambda x: x):
+            live = reports.live_sessions()
+            self.assertEqual(live["employees"], 1)
+            self.assertEqual(live["review_count"], 1)
+            self.assertEqual(live["sessions"][0]["elapsed_hours"], 4)
+        report = reports.range_report(TODAY, "2026-09-27", employee_id=emp)
+        self.assertEqual(report["employees"][0]["open_sessions"], 1)
+        self.assertEqual(len(report["days"]), 2)
+        self.assertEqual(report["days"][1]["arrivals"], 0)
+        from io import BytesIO
+        from openpyxl import load_workbook
+        book = load_workbook(BytesIO(reports.workbook(report)))
+        self.assertEqual(book["Employees"]["B2"].data_type, "s")
+        self.assertEqual(book["Employees"]["B2"].value, "=Test name")
+        with self.assertRaises(ValueError):
+            reports.range_report("2026-01-01", "2026-12-31")
+
+    def test_between_session_hours_exclude_work(self):
+        emp = add_employee("OFR02", "Gap Test", "office")
+        with patch.object(db, "today_str", return_value=TODAY), patch.object(db, "office_time_str", side_effect=lambda x: x):
+            for action, clock in [("check-in", "09:00:00"), ("check-out", "12:00:00"),
+                                  ("check-in", "13:00:00"), ("check-out", "17:00:00")]:
+                attendance.reset_buffer()
+                with patch.object(db, "now_str", return_value=clock):
+                    attendance.record_scan(emp, intent=action)
+            result = reports.range_report(TODAY, TODAY)
+        self.assertEqual(result["employees"][0]["worked_hours"], 7)
+        self.assertEqual(result["employees"][0]["between_session_hours"], 1)
 
 
 class ClientIdentityTests(unittest.TestCase):
