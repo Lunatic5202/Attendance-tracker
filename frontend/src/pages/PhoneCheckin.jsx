@@ -125,7 +125,7 @@ export default function PhoneCheckin() {
       })
       toast(`${name} ${kind === 'check-out' ? 'checked out' : kind === 'visit' ? 'visit logged' : 'checked in'} · ${now}`, { ok: true })
       clearTimeout(doneTimer.current)
-      doneTimer.current = setTimeout(finish, 6000)
+      doneTimer.current = setTimeout(finish, 9000)
       return
     }
 

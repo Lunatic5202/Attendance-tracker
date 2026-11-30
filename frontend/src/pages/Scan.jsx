@@ -278,8 +278,8 @@ export default function Scan() {
     clearTimeout(confirmationTimer.current)
     confirmationRef.current = data
     setConfirmation(data)
-    // Success uses the spoken confirmation, with the existing chime as fallback.
-    if (data.kind !== 'checkout-prompt' && !data.spoken) playConfirmationTone(data.kind, data.late)
+    // Keep the familiar chime even if the browser blocks speech.
+    if (data.kind !== 'checkout-prompt') playConfirmationTone(data.kind, data.late)
     confirmationTimer.current = setTimeout(closeConfirmation,
       data.kind === 'checkout-prompt' ? CHECKOUT_PROMPT_MS : CONFIRM_MS)
   }
@@ -297,17 +297,20 @@ export default function Scan() {
     const key = resultPrompt(res, opts)
     const priority = ['CHECK-IN', 'CHECK-OUT', 'VISIT'].includes(action) || opts.checkout
     if (key) setGuidance(key)
-    const spoken = key ? say(key, { priority }) : false
+    // A static burst may come from an empty room, and network failures can
+    // occur while nobody is present. Speak those only after recent motion.
+    const presence = lastMotion.current && Date.now() - lastMotion.current < 15000
+    if (key && (priority || !['move', 'service'].includes(key) || presence)) say(key, { priority })
 
     if (action === 'CHECK-IN') {
       // Keep entry completely touchless: tone, result card and toast only.
-      if (!spoken) playConfirmationTone('check-in', res.attendance?.status === 'Late')
+      playConfirmationTone('check-in', res.attendance?.status === 'Late')
       pushLog('SCAN', `${res.employee?.name} — CHECK-IN @${now}`, 'ok-line')
       toast(`${res.employee?.name} checked in · ${now}`, { ok: true })
     } else if (action === 'VISIT') {
       // Face scans keep their toast; the phone fallback gets the welcome dialog too.
-      if (opts.phone) openConfirmation({ kind: 'visit', employee: res.employee, time: now, phone: true, spoken })
-      else if (!spoken) playConfirmationTone('check-in')
+      if (opts.phone) openConfirmation({ kind: 'visit', employee: res.employee, time: now, phone: true })
+      else playConfirmationTone('check-in')
       pushLog('SCAN', `${res.employee?.name} — VISIT @${now}`, 'ok-line')
       toast(`${res.employee?.name} visit logged · ${now}`, { ok: true })
     } else if (action === 'CHECK-OUT') {
@@ -320,7 +323,6 @@ export default function Scan() {
         total: hrs,
         sessions: res.session_count || 1,
         phone: opts.phone,
-        spoken,
       })
       pushLog('SCAN', `${res.employee?.name} — CHECK-OUT @${now} (${hrs})`, 'ok-line')
       toast(`${res.employee?.name} checked out · ${hrs}`, { ok: true })
@@ -485,7 +487,7 @@ export default function Scan() {
             <div className="confirmation-kicker">Currently checked in</div>
             <h2 id="checkout-title">Leaving, <b>{confirmation.employee?.name?.split(' ')[0] || 'there'}</b>?</h2>
             <p className="confirmation-message" id="checkout-desc">
-              Confirm to record your check-out. Stay in front of the camera while we verify your face again. Otherwise, select Stay checked in.
+              {promptText('checkout_prompt', voice.prefs.language)}
             </p>
             {confirmation.checkedInSince && (
               <div className="confirmation-facts">
@@ -493,8 +495,8 @@ export default function Scan() {
               </div>
             )}
             <div className="row" style={{ flexWrap: 'wrap', justifyContent: 'center', gap: '.75rem' }}>
-              <button type="button" autoFocus className="btn ghost confirmation-button" onClick={closeConfirmation} disabled={checkoutBusy}>Stay checked in</button>
-              <button type="button" className="btn bolt confirmation-button" onClick={confirmCheckout} disabled={checkoutBusy}>{checkoutBusy ? 'Verifying…' : 'Confirm check-out'}</button>
+              <button type="button" autoFocus className="btn ghost confirmation-button" onClick={closeConfirmation} disabled={checkoutBusy}>{voice.prefs.language === 'hi-IN' ? 'चेक इन रहें' : voice.prefs.language === 'bn-IN' ? 'চেক ইন থাকুন' : 'Stay checked in'}</button>
+              <button type="button" className="btn bolt confirmation-button" onClick={confirmCheckout} disabled={checkoutBusy}>{checkoutBusy ? 'Verifying…' : voice.prefs.language === 'hi-IN' ? 'चेक आउट की पुष्टि करें' : voice.prefs.language === 'bn-IN' ? 'চেক আউট নিশ্চিত করুন' : 'Confirm check-out'}</button>
             </div>
             {!checkoutBusy && <div className="confirmation-timer" aria-hidden="true" style={{ '--confirm-ms': `${CHECKOUT_PROMPT_MS}ms` }}><span /></div>}
             <div className="confirmation-auto-close">{checkoutBusy ? 'Verifying face and recording…' : 'Cancels automatically after 15 seconds · Esc to cancel'}</div>

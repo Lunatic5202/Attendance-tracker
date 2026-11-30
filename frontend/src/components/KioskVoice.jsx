@@ -45,7 +45,10 @@ export function useKioskVoice() {
   }, [])
 
   const say = useCallback((key, options) => controller.current?.speak(key, options) || false, [])
-  const stop = useCallback(() => controller.current?.stop(), [])
+  const stop = useCallback(() => {
+    controller.current?.stop()
+    setStatus(current.current.enabled ? 'idle' : 'muted')
+  }, [])
   const test = () => {
     if (!controller.current) { setStatus('unsupported'); return }
     if (!current.current.enabled) update({ ...current.current, enabled: true })
