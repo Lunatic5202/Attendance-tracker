@@ -20,7 +20,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-from backend import onedrive
+from backend import database as db, discrepancies, onedrive
 from backend.security import public_attendance, public_employee, public_visit
 from backend.store import store
 
@@ -40,6 +40,10 @@ ATTENDANCE_COLUMNS = [
     ("hours", "Hours Worked", 14),
     ("status", "Status", 11),
     ("source", "Source", 9),
+    ("missing_checkout", "Missing Checkout", 19),
+    ("provisional_hours", "Provisional Hours", 19),
+    ("credited_hours", "Credited Hours", 16),
+    ("credit_basis", "Credit Basis", 30),
 ]
 
 EMPLOYEE_COLUMNS = [
@@ -87,13 +91,18 @@ def _add_sheet(wb: Workbook, title: str, columns, rows) -> int:
     ws.auto_filter.ref = f"A1:{get_column_letter(len(columns))}1"
     for r, record in enumerate(rows, start=2):
         for col, (key, _, _) in enumerate(columns, start=1):
-            ws.cell(row=r, column=col, value=record.get(key, ""))
+            value = record.get(key, "")
+            cell = ws.cell(row=r, column=col, value=value)
+            if isinstance(value, str):
+                cell.data_type = "s"
     return r - 1 if rows else 0
 
 
 def build_workbook() -> tuple[bytes, dict]:
     """Return ``(xlsx_bytes, info)`` for the current attendance snapshot."""
-    attendance_rows = [public_attendance(row) for row in store.attendance_all()]
+    today, minimum = db.today_str(), discrepancies.minimum_hours()
+    attendance_rows = [discrepancies.decorate(public_attendance(row), today, minimum)
+                       for row in store.attendance_all()]
     for row in attendance_rows:
         row["check_in"] = _fmt_time(row.get("check_in"))
         row["check_out"] = _fmt_time(row.get("check_out"))
@@ -112,6 +121,8 @@ def build_workbook() -> tuple[bytes, dict]:
     ws["A1"] = "Attendance Tracker"
     ws["A1"].font = _TITLE_FONT
     ws["A2"] = built_since
+    ws["A9"] = "Hours Worked = verified completed hours; Credited Hours includes provisional missing checkout credit."
+    ws["A10"] = "Missing checkout allowance is not a departure timestamp or payroll approval."
     ws["A4"] = "Sheet"
     ws["B4"] = "Rows"
     for cell in (ws["A4"], ws["B4"]):

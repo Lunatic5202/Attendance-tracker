@@ -61,9 +61,9 @@ export default function AttendancePage() {
       const safe = /^[\s]*[=+\-@]/.test(raw) ? "'" + raw : raw
       return '"' + safe.replace(/"/g, '""') + '"'
     }
-    const head = ['Date', 'Employee ID', 'Employee', 'Department', 'Check-In', 'Check-Out', 'Sessions', 'Total Hours', 'Status']
+    const head = ['Date', 'Employee ID', 'Employee', 'Department', 'Check-In', 'Check-Out', 'Sessions', 'Verified Hours', 'Provisional Hours', 'Credited Hours', 'Missing Checkout', 'Status']
     const lines = rows.map((r) =>
-      [r.date, r.employee_id, r.name, r.department, r.check_in, r.check_out, (r.sessions || []).map((x) => `${x.check_in || '—'}-${x.check_out || 'ACTIVE'}`).join(' | '), r.hours_fmt || '', r.status]
+      [r.date, r.employee_id, r.name, r.department, r.check_in, r.check_out, (r.sessions || []).map((x) => `${x.check_in || '—'}-${x.check_out || 'ACTIVE'}`).join(' | '), r.hours ?? 0, r.provisional_hours ?? 0, r.credited_hours ?? r.hours ?? 0, r.missing_checkout ? 'Yes' : 'No', r.status]
         .map(esc)
         .join(',')
     )
@@ -125,7 +125,7 @@ export default function AttendancePage() {
                     <th>Check-In</th>
                     <th>Check-Out</th>
                     <th>Sessions</th>
-                    <th>Total Hours</th>
+                    <th>Verified / credited hours</th>
                     <th>Status</th>
                     <th>Source</th>
                   </tr>
@@ -147,12 +147,12 @@ export default function AttendancePage() {
                             <div className="session-item mono" key={index}>
                               <span>{fmtTime(session.check_in)}</span>
                               <span className="muted-cell">→</span>
-                              <span>{session.check_out ? fmtTime(session.check_out) : 'ACTIVE'}</span>
+                              <span>{session.check_out ? fmtTime(session.check_out) : r.missing_checkout ? 'MISSING CHECKOUT' : 'ACTIVE'}</span>
                             </div>
                           ))}
                         </div>
                       </td>
-                      <td className="mono strong-cell">{r.hours_fmt || '—'}</td>
+                      <td className="mono strong-cell">{r.hours_fmt || '0h'}{r.missing_checkout && <div className="badge warn">{r.credited_hours_fmt} credited · review</div>}</td>
                       <td>
                         <span className={`badge ${r.status === 'Late' ? 'warn' : 'ok'}`}>{r.status}</span>
                       </td>

@@ -307,7 +307,8 @@ def portal_attendance(employee_id: str):
     portal_employee(employee_id)
     office = []
     for row in attendance.get_by_employee(employee_id):
-        entry = {key: row.get(key) for key in ("date", "status", "check_in", "check_out", "hours")}
+        entry = {key: row.get(key) for key in ("date", "status", "check_in", "check_out", "hours",
+                                              "missing_checkout", "provisional_hours", "credited_hours", "credit_basis")}
         entry["sessions"] = [
             {key: session.get(key) for key in ("check_in", "check_out", "hours")}
             for session in row["sessions"]

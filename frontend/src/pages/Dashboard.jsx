@@ -81,7 +81,7 @@ export default function Dashboard() {
   const maxDept = stats ? Math.max(1, ...Object.values(stats.departments || {})) : 1
   const visibleRows = rows.filter(r => {
     const match = [r.name, r.employee_id, r.department].some(v => String(v || '').toLowerCase().includes(query.toLowerCase()))
-    return match && (filter === 'all' || (filter === 'active' && !r.check_out) || (filter === 'out' && r.check_out) || (filter === 'late' && r.status === 'Late'))
+    return match && (filter === 'all' || (filter === 'active' && !r.check_out && !r.missing_checkout) || (filter === 'out' && r.check_out) || (filter === 'late' && r.status === 'Late') || (filter === 'missing' && r.missing_checkout))
   })
   const activity = [...rows.flatMap(r => (r.sessions || []).flatMap(s => [
     { name: r.name, time: s.check_in, action: 'Check-in' },
@@ -138,7 +138,7 @@ export default function Dashboard() {
             <div className="card stat">
               <span className="kicker plain">Avg. Hours</span>
               <div className="num">{stats?.avg_hours ? <>{stats.avg_hours}<small>h</small></> : '0'}</div>
-              <span className="hint">completed hours per arrival</span>
+              <span className="hint">verified hours per arrival · credited avg {stats.avg_credited_hours}h</span>
             </div>
             <div className="card stat">
               <span className="kicker plain">Field Visits</span>
@@ -150,10 +150,10 @@ export default function Dashboard() {
           <div className="sec-head" style={{ marginTop: '1.8rem' }}><h2>Live office sessions</h2><div className="row"><button className="btn ghost sm" onClick={() => navigate('review')}>HR Review →</button><button className="btn ghost sm" onClick={() => navigate('reports')}>Reports →</button></div></div>
           <div className="card">
             {!live ? <p role="status">Live sessions unavailable.</p> : <>
-              <p><strong>{live.employees} currently checked in</strong> · {live.review_count} sessions need review</p>
-              <p className="muted-cell">Includes overnight sessions. Review flags do not automatically close attendance.</p>
+              <p><strong>{live.employees} currently checked in</strong> · {live.review_count} sessions need review · {live.missing_checkout_count} missing checkouts</p>
+              <p className="muted-cell">Past-day missing checkouts receive provisional credit without a fabricated departure. HR can verify the actual time.</p>
               {live.sessions.length > 0 && <div className="tablewrap"><table className="data"><thead><tr><th>Employee</th><th>Department</th><th>Started</th><th>Open for</th><th>Status</th></tr></thead><tbody>
-                {live.sessions.map(s => <tr key={s.employee_id + s.date}><td>{s.name}</td><td>{s.department}</td><td>{s.date} · {fmtTime(s.check_in)}</td><td>{Math.round(s.elapsed_hours * 60)} min</td><td>{s.review_needed ? <span className="badge warn">Review</span> : <span className="badge ok">Open</span>}</td></tr>)}
+                {live.sessions.map(s => <tr key={s.employee_id + s.date}><td>{s.name}</td><td>{s.department}</td><td>{s.date} · {fmtTime(s.check_in)}</td><td>{s.missing_checkout ? '—' : Math.round(s.elapsed_hours * 60) + ' min'}</td><td>{s.missing_checkout ? <span className="badge warn">Missing checkout · {s.credited_hours}h credited</span> : s.review_needed ? <span className="badge warn">Review</span> : <span className="badge ok">Open</span>}</td></tr>)}
               </tbody></table></div>}
             </>}
           </div>
@@ -205,7 +205,7 @@ export default function Dashboard() {
           <div className="toolbar">
             <input className="input" placeholder="Search employee or department" aria-label="Search employee or department" value={query} onChange={e => setQuery(e.target.value)} />
             <select className="input" aria-label="Filter attendance" value={filter} onChange={e => setFilter(e.target.value)}>
-              <option value="all">All records</option><option value="active">Open sessions</option><option value="out">Checked out</option><option value="late">Late arrivals</option>
+              <option value="all">All records</option><option value="active">Open sessions</option><option value="missing">Missing checkout</option><option value="out">Checked out</option><option value="late">Late arrivals</option>
             </select>
           </div>
           {visibleRows.length === 0 ? (
@@ -219,7 +219,7 @@ export default function Dashboard() {
                     <th>Dept</th>
                     <th>Check-In</th>
                     <th>Check-Out</th>
-                    <th>Hours</th>
+                    <th>Verified / credited hours</th>
                     <th>Status</th>
                   </tr>
                 </thead>
@@ -232,8 +232,8 @@ export default function Dashboard() {
                       </td>
                       <td className="muted-cell">{r.department}</td>
                       <td className="mono">{fmtTime(r.check_in)}</td>
-                      <td className="mono">{r.check_out ? fmtTime(r.check_out) : 'Open session'}</td>
-                      <td className="mono strong-cell">{r.hours_fmt || '—'}</td>
+                      <td className="mono">{r.check_out ? fmtTime(r.check_out) : r.missing_checkout ? 'Missing checkout' : 'Open session'}</td>
+                      <td className="mono strong-cell">{r.hours_fmt || '0h'}{r.missing_checkout && <div className="badge warn">{r.credited_hours_fmt} credited · review</div>}</td>
                       <td>
                         <span className={`badge ${r.status === 'Late' ? 'warn' : 'ok'}`}>{r.status}</span>
                       </td>

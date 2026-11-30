@@ -317,6 +317,7 @@ class ReportingSplitTests(CategoryTestCase):
         self.assertEqual(summary["field_staff_seen_today"], 1)
         self.assertEqual(summary["avg_hours"], 0.0)
 
+    @patch.dict(os.environ, {"MISSING_CHECKOUT_MIN_HOURS": "0"})
     def test_open_session_survives_office_midnight(self):
         emp = add_employee("OF300", "Night shift", "office")
         with patch.object(db, "today_str", return_value=TODAY), patch.object(db, "now_str", return_value="22:00:00"), patch.object(db, "office_time_str", side_effect=lambda x: x):
@@ -347,6 +348,7 @@ class ReportingSplitTests(CategoryTestCase):
 
 
 class RangeReportTests(CategoryTestCase):
+    @patch.dict(os.environ, {"MISSING_CHECKOUT_MIN_HOURS": "0"})
     def test_live_and_report_preserve_overnight_sessions(self):
         emp = add_employee("OFR01", "=Test name", "office")
         add_employee("FLR01", "Field Test", "field")
@@ -380,6 +382,57 @@ class RangeReportTests(CategoryTestCase):
             result = reports.range_report(TODAY, TODAY)
         self.assertEqual(result["employees"][0]["worked_hours"], 7)
         self.assertEqual(result["employees"][0]["between_session_hours"], 1)
+
+
+class MissingCheckoutCreditTests(CategoryTestCase):
+    @patch.dict(os.environ, {"MISSING_CHECKOUT_MIN_HOURS": "8"})
+    def test_rollover_credits_daily_floor_and_allows_new_day_checkin(self):
+        emp = add_employee("MISS01", "Missing Test", "office")
+        with patch.object(db, "today_str", return_value=TODAY), patch.object(db, "office_time_str", side_effect=lambda x: x):
+            for action, clock in [("check-in", "09:00:00"), ("check-out", "13:00:00"), ("check-in", "14:00:00")]:
+                attendance.reset_buffer()
+                with patch.object(db, "now_str", return_value=clock):
+                    attendance.record_scan(emp, intent=action)
+            self.assertFalse(attendance.fetch_entry(emp, TODAY)["missing_checkout"])
+        next_day = "2026-09-27"
+        with patch.object(db, "today_str", return_value=next_day), patch.object(db, "now_str", return_value="09:00:00"):
+            row = attendance.fetch_entry(emp, TODAY)
+            self.assertTrue(row["missing_checkout"])
+            self.assertIsNone(row["check_out"])
+            self.assertEqual(row["hours"], 4)
+            self.assertEqual(row["provisional_hours"], 4)
+            self.assertEqual(row["credited_hours"], 8)
+            self.assertEqual(attendance.scan_prompt(emp)["suggested_action"], "check-in")
+            live = reports.live_sessions()
+            self.assertEqual(live["employees"], 0)
+            self.assertEqual(live["missing_checkout_count"], 1)
+            attendance.reset_buffer()
+            attendance.record_scan(emp, intent="check-in")
+            self.assertEqual(attendance.scan_prompt(emp)["suggested_action"], "check-out")
+            self.assertEqual(reports.live_sessions()["employees"], 1)
+            self.assertEqual(attendance.summary(TODAY)["currently_checked_in"], 0)
+            report = reports.range_report(TODAY, next_day, employee_id=emp)
+            self.assertEqual(report["employees"][0]["credited_hours"], 8)
+            self.assertEqual(report["employees"][0]["missing_checkouts"], 1)
+        with patch.object(db, "_office_tz", return_value=None), patch.object(db, "today_str", return_value=next_day):
+            corrected = corrections.close_missing_checkout(emp, TODAY, row["id"], "14:00:00", 2,
+                                                            TODAY + "T16:00:00+00:00", "Verified departure")["attendance"]
+        self.assertFalse(corrected["missing_checkout"])
+        self.assertEqual(corrected["credited_hours"], 6)
+        self.assertEqual(corrected["provisional_hours"], 0)
+
+    def test_credit_never_reduces_verified_hours_or_creates_a_checkout(self):
+        from backend import discrepancies
+        for actual, expected in [(0, 7), (4, 7), (10, 10)]:
+            row = discrepancies.decorate({"date": TODAY, "check_in": "09:00:00",
+                                           "check_out": None, "hours": actual}, "2026-09-27", 7)
+            self.assertEqual(row["credited_hours"], expected)
+            self.assertEqual(row["hours"], actual)
+            self.assertIsNone(row["check_out"])
+        completed = discrepancies.decorate({"date": TODAY, "check_in": "09:00:00",
+                                             "check_out": "12:00:00", "hours": 3}, "2026-09-27", 8)
+        self.assertEqual(completed["credited_hours"], 3)
+        self.assertFalse(completed["missing_checkout"])
 
 
 class CorrectionTests(CategoryTestCase):

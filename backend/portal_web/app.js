@@ -149,10 +149,11 @@ function table(labels, rows) {
 function officeTable(rows, details=false) {
   if (!rows.length) return empty('No office attendance recorded in this view.')
   const headers = ['Date','Check-in','Check-out','Status']
-  if (details) headers.splice(3,0,'Hours','Sessions')
+  if (details) headers.splice(3,0,'Verified hours','Credited hours','Sessions')
   return table(headers, rows.map(r=>{
-    const cells = [dateLabel(r.date),time(r.check_in),time(r.check_out),badge(r.status)]
+    const cells = [dateLabel(r.date),time(r.check_in),time(r.check_out),badge(r.status)+(r.missing_checkout?' · Missing checkout (review)':'')]
     if (details) cells.splice(3,0,r.hours==null?'—':Number(r.hours).toFixed(2),
+      Number(r.credited_hours ?? r.hours ?? 0).toFixed(2)+(r.missing_checkout?' (provisional)':''),
       r.sessions?.length ? `<details><summary>${r.sessions.length} recorded</summary>${r.sessions.map(s=>`<div>${time(s.check_in)} – ${time(s.check_out)}</div>`).join('')}</details>` : '—')
     return cells
   }))
