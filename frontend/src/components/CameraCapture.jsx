@@ -64,6 +64,7 @@ const CameraCapture = forwardRef(function CameraCapture({
   motionThreshold = 0.05,
   onMotion,
   onError,
+  onReady,
   burst = 1,
   onBurst,
 }, ref) {
@@ -71,6 +72,7 @@ const CameraCapture = forwardRef(function CameraCapture({
   const [error, setError] = useState(null)
   const [ready, setReady] = useState(false)
   const [retryKey, setRetryKey] = useState(0)
+  useEffect(() => { if (onReady) onReady(ready) }, [ready, onReady])
 
   // Lets a parent take a one-off snapshot (e.g. the phone-number fallback);
   // returns null until the camera is actually delivering frames.

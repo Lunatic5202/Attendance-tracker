@@ -34,6 +34,7 @@ export default function Scan() {
   const [scanning, setScanning] = useState(true)
   const [asleep, setAsleep] = useState(false)
   const [camError, setCamError] = useState(null)
+  const [camReady, setCamReady] = useState(false)
   const [last, setLast] = useState(null)
   const [confirmation, setConfirmation] = useState(null)
   const [checkoutBusy, setCheckoutBusy] = useState(false)
@@ -347,12 +348,13 @@ export default function Scan() {
             motionThreshold={0.05}
             onMotion={onMotion}
             onError={setCamError}
+            onReady={setCamReady}
             onBurst={scanning ? runScan : undefined}
             burst={3}
           />
           <div className="cam-caption">
-            <span>{scanning ? 'SMART SIGN IN ACTIVE' : 'AUTO-SCAN PAUSED'}</span>
-            <span className="mono">{scanning ? 'CAM 01 · LIVE' : 'CAM 01 · PAUSED'}</span>
+            <span>{scanning ? (camReady ? 'SMART SIGN IN ACTIVE' : camError ? 'CAMERA UNAVAILABLE' : 'STARTING CAMERA') : 'AUTO-SCAN PAUSED'}</span>
+            <span className="mono">{scanning ? (camReady ? 'CAM 01 · LIVE' : 'CAM 01 · OFFLINE') : 'CAM 01 · PAUSED'}</span>
           </div>
 
           {phoneAllowed && (
