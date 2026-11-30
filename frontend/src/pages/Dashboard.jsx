@@ -10,15 +10,52 @@ export default function Dashboard() {
   const [loading, setLoading] = useState(true)
   const [msync, setMsync] = useState(null)
   const [syncing, setSyncing] = useState(false)
+  const [error, setError] = useState('')
+  const [updated, setUpdated] = useState(null)
+  const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState('all')
+  const [health, setHealth] = useState(null)
+  const [visits, setVisits] = useState([])
+  const [week, setWeek] = useState([])
 
-  function load(nextDate) {
+  useEffect(() => {
+    let cancelled = false
+    let busy = false
     setLoading(true)
-    api.stats(nextDate).then(setStats).catch(() => setStats(null))
-    api.attendance(nextDate).then(setRows).catch(() => setRows([]))
-      .finally(() => setLoading(false))
-  }
-
-  useEffect(() => load(date), [date]) // eslint-disable-line react-hooks/exhaustive-deps
+    setStats(null)
+    setRows([])
+    setVisits([])
+    setWeek([])
+    setUpdated(null)
+    async function load() {
+      if (busy || !date) return
+      busy = true
+      try {
+        const [nextStats, nextRows, nextVisits] = await Promise.all([api.stats(date), api.attendance(date), api.visits(date)])
+        if (cancelled) return
+        setStats(nextStats)
+        setRows(nextRows)
+        setVisits(nextVisits)
+        setUpdated(new Date())
+        setError('')
+      } catch (err) {
+        if (!cancelled) setError(err.message || 'Could not refresh attendance')
+      } finally {
+        busy = false
+        if (!cancelled) setLoading(false)
+      }
+      api.health().then(h => { if (!cancelled) setHealth(h) }).catch(() => { if (!cancelled) setHealth(null) })
+    }
+    load()
+    const timer = setInterval(() => { if (!document.hidden) load() }, 15000)
+    const days = Array.from({ length: 7 }, (_, i) => {
+      const day = new Date(date + 'T12:00:00Z')
+      day.setUTCDate(day.getUTCDate() - 6 + i)
+      return day.toISOString().slice(0, 10)
+    })
+    Promise.all(days.map(day => api.stats(day))).then(data => { if (!cancelled) setWeek(data) }).catch(() => {})
+    return () => { cancelled = true; clearInterval(timer) }
+  }, [date])
   useEffect(() => { api.excelStatus().then(setMsync).catch(() => setMsync(null)) }, [])
 
   function runSync(kind) {
@@ -37,12 +74,28 @@ export default function Dashboard() {
   }
 
   const maxDept = stats ? Math.max(1, ...Object.values(stats.departments || {})) : 1
+  const visibleRows = rows.filter(r => {
+    const match = [r.name, r.employee_id, r.department].some(v => String(v || '').toLowerCase().includes(query.toLowerCase()))
+    return match && (filter === 'all' || (filter === 'active' && !r.check_out) || (filter === 'out' && r.check_out) || (filter === 'late' && r.status === 'Late'))
+  })
+  const activity = [...rows.flatMap(r => (r.sessions || []).flatMap(s => [
+    { name: r.name, time: s.check_in, action: 'Check-in' },
+    ...(s.check_out && (!s.check_out_date || s.check_out_date === date) ? [{ name: r.name, time: s.check_out, action: 'Check-out' }] : [])
+  ])), ...visits.map(v => ({ name: v.name, time: v.visited_at, action: 'Field visit' }))]
+    .sort((a, b) => fmtTimeSort(b.time) - fmtTimeSort(a.time)).slice(0, 8)
+  function fmtTimeSort(value) {
+    if (!value) return -1
+    // The office is in India; order by office-local clock, not UTC midnight.
+    const [h, m, s = 0] = value.split(':').map(Number)
+    return (h * 3600 + m * 60 + s + 19800) % 86400
+  }
 
   return (
     <div className="page">
       <div className="page-head">
         <div>
-          <span className="kicker plain">Operations Overview / {today()}</span>
+          <span className="kicker plain">Operations Overview / {date}</span>
+          <div className="sub">{updated ? `Last updated ${updated.toLocaleTimeString()} · refresh every 15s` : "Waiting for data"}</div>
           <h1>Attendance <b>Dashboard</b></h1>
         </div>
         <div className="row">
@@ -56,15 +109,16 @@ export default function Dashboard() {
         </div>
       </div>
 
+      {error && <div className="card" role="alert">Unable to refresh: {error}. {stats ? 'Showing last successful data.' : 'No verified data available.'}</div>}
       {loading && !stats ? (
         <div className="empty">Loading snapshot…</div>
-      ) : (
+      ) : !stats ? null : (
         <>
           <div className="grid cols-5">
             <div className="card stat">
               <span className="kicker plain">Present</span>
               <div className="num">{stats?.present_today ?? 0}</div>
-              <span className="hint">office checked in · {date}</span>
+              <span className="hint">office arrivals · {date}</span>
             </div>
             <div className="card stat">
               <span className="kicker plain">Checked Out</span>
@@ -74,12 +128,12 @@ export default function Dashboard() {
             <div className="card stat">
               <span className="kicker plain">Late Arrivals</span>
               <div className="num">{stats?.late_today ?? 0}</div>
-              <span className="hint">after 09:30</span>
+              <span className="hint">after {stats.late_at || "configured threshold"}</span>
             </div>
             <div className="card stat">
               <span className="kicker plain">Avg. Hours</span>
               <div className="num">{stats?.avg_hours ? <>{stats.avg_hours}<small>h</small></> : '0'}</div>
-              <span className="hint">per present employee</span>
+              <span className="hint">completed hours per arrival</span>
             </div>
             <div className="card stat">
               <span className="kicker plain">Field Visits</span>
@@ -88,6 +142,22 @@ export default function Dashboard() {
             </div>
           </div>
 
+          <div className="grid cols-3" style={{ marginTop: '1rem' }}>
+            <div className="card stat"><span className="kicker plain">Open Sessions</span><div className="num">{stats.currently_checked_in}</div><span className="hint">for selected date</span></div>
+            <div className="card stat"><span className="kicker plain">No Record</span><div className="num">{stats.not_recorded}</div><span className="hint">active office roster · not necessarily absent</span></div>
+            <div className="card stat"><span className="kicker plain">Office Roster</span><div className="num">{stats.office_employees}</div><span className="hint">current active employees</span></div>
+          </div>
+          <div className="sec-head" style={{ marginTop: '1.8rem' }}><h2>Seven-day Attendance</h2></div>
+          <div className="card">
+            {week.length ? week.map(day => <div key={day.date} style={{ marginBottom: '.7rem' }}>
+              <div className="row" style={{ justifyContent: 'space-between' }}><span>{day.date}</span><span>{day.present_today} arrivals · {day.late_today} late</span></div>
+              <div className="bar-track"><div className="bar-fill" style={{ width: Math.min(100, day.present_today / Math.max(1, day.office_employees) * 100) + '%' }} /></div>
+            </div>) : <div className="empty">Weekly data unavailable.</div>}
+          </div>
+          <div className="sec-head" style={{ marginTop: '1.8rem' }}><h2>Recent Activity</h2></div>
+          <div className="card">
+            {activity.length ? activity.map((event, i) => <div className="row" key={i} style={{ justifyContent: 'space-between', padding: '.45rem 0' }}><strong>{event.name}</strong><span>{event.action}</span><span className="mono">{fmtTime(event.time)}</span></div>) : <div className="empty">No activity.</div>}
+          </div>
           <div className="sec-head" style={{ marginTop: '1.8rem' }}>
             <span className="idx">VIEW 01</span>
             <h2>Department Strength</h2>
@@ -115,9 +185,15 @@ export default function Dashboard() {
 
           <div className="sec-head" style={{ marginTop: '2rem' }}>
             <span className="idx">VIEW 02</span>
-            <h2>Today's Activity</h2>
+            <h2>Attendance Records</h2>
           </div>
-          {rows.length === 0 ? (
+          <div className="toolbar">
+            <input className="input" placeholder="Search employee or department" aria-label="Search employee or department" value={query} onChange={e => setQuery(e.target.value)} />
+            <select className="input" aria-label="Filter attendance" value={filter} onChange={e => setFilter(e.target.value)}>
+              <option value="all">All records</option><option value="active">Open sessions</option><option value="out">Checked out</option><option value="late">Late arrivals</option>
+            </select>
+          </div>
+          {visibleRows.length === 0 ? (
             <div className="empty">No scans recorded for {date}.</div>
           ) : (
             <div className="tablewrap">
@@ -133,7 +209,7 @@ export default function Dashboard() {
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map((r) => (
+                  {visibleRows.map((r) => (
                     <tr key={r.id}>
                       <td>
                         <div className="strong-cell">{r.name}</div>
@@ -141,7 +217,7 @@ export default function Dashboard() {
                       </td>
                       <td className="muted-cell">{r.department}</td>
                       <td className="mono">{fmtTime(r.check_in)}</td>
-                      <td className="mono">{fmtTime(r.check_out)}</td>
+                      <td className="mono">{r.check_out ? fmtTime(r.check_out) : 'Open session'}</td>
                       <td className="mono strong-cell">{r.hours_fmt || '—'}</td>
                       <td>
                         <span className={`badge ${r.status === 'Late' ? 'warn' : 'ok'}`}>{r.status}</span>
@@ -188,6 +264,11 @@ export default function Dashboard() {
             </div>
           </div>
 
+          <div className="sec-head" style={{ marginTop: '2rem' }}><h2>System Health</h2></div>
+          <div className="card">
+            {health ? <div className="row" style={{ flexWrap: 'wrap', gap: '1rem' }}><span>API responding</span><span>Database: {health.database}</span><span>Face engine: {health.face_engine}</span><span>Encryption: {health.encryption}</span><span>Admin auth: {health.admin_auth ? 'enabled' : 'not configured'}</span></div> : <div role="status">Health endpoint unavailable.</div>}
+            <p className="muted-cell">Camera availability and backup success are not verified by this endpoint.</p>
+          </div>
           <div className="row" style={{ marginTop: '1.6rem' }}>
             <button className="btn" onClick={() => navigate('scan')}>Open Live Scan →</button>
             <button className="btn ghost" onClick={() => navigate('employees')}>Manage Employees</button>

@@ -356,6 +356,13 @@ class SQLiteSession:
     def attendance_for(self, employee_id: str, date: str) -> dict | None:
         return _attendance_for(self._conn, employee_id, date)
 
+    def latest_open_attendance(self, employee_id: str, date: str) -> dict | None:
+        row = self._conn.execute(
+            "SELECT * FROM attendance WHERE employee_id = ? AND date <= ? AND check_out IS NULL ORDER BY date DESC LIMIT 1",
+            (employee_id, date),
+        ).fetchone()
+        return dict(row) if row else None
+
     def insert_attendance(self, record: dict) -> None:
         _insert_attendance(self._conn, record)
 

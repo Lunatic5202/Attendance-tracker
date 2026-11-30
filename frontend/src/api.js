@@ -77,7 +77,7 @@ export const api = {
     return req(`/attendance/snapshots?${q.toString()}`)
   },
   manual: (employeeId, action) =>
-    req('/attendance/manual', { method: 'POST', body: JSON.stringify({ expected_employee_id: expectedEmployeeId, action }) }),
+    req('/attendance/manual', { method: 'POST', body: JSON.stringify({ employee_id: employeeId, action }) }),
 
   attendance: (date, employeeId) => {
     const q = new URLSearchParams()

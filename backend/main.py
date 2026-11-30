@@ -722,7 +722,7 @@ def snapshot_image(snapshot_id: int, _: bool = Depends(require_admin)):
 @app.post("/api/attendance/manual")
 def manual_attendance(body: ManualRequest, _: bool = Depends(require_admin)):
     try:
-        return attendance.record_scan(body.employee_id, source=body.action)
+        return attendance.record_scan(body.employee_id, source="manual", intent=body.action)
     except AttendanceError as exc:
         return JSONResponse({"action": exc.code.upper(), "message": exc.message, **exc.info}, status_code=409)
 
@@ -730,6 +730,8 @@ def manual_attendance(body: ManualRequest, _: bool = Depends(require_admin)):
 @app.get("/api/attendance")
 def get_attendance(date: str | None = Query(None), employee_id: str | None = None, _: bool = Depends(require_admin)):
     if employee_id:
+        if date:
+            return [r for r in attendance.get_by_date(date) if r['employee_id'] == employee_id]
         return attendance.get_by_employee(employee_id)
     return attendance.get_by_date(date or db.today_str())
 
@@ -738,6 +740,8 @@ def get_attendance(date: str | None = Query(None), employee_id: str | None = Non
 def get_visits(date: str | None = Query(None), employee_id: str | None = None, _: bool = Depends(require_admin)):
     """Field / ground crew visits, kept separate from office attendance."""
     if employee_id:
+        if date:
+            return [r for r in attendance.get_visits(date) if r['employee_id'] == employee_id]
         return attendance.get_visits_by_employee(employee_id)
     return attendance.get_visits(date)
 
