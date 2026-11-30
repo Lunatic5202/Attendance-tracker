@@ -500,10 +500,11 @@ class BackupAndPathTests(unittest.TestCase):
         self.assertIn("face_templates", snapshot)
         self.assertIn("face_registry", snapshot)
         self.assertIn("field_visits", snapshot)
+        self.assertIn("attendance_corrections", snapshot)
         self.assertTrue(set(db.PORTAL_BACKUP_COLUMNS).issubset(snapshot))
         self.assertNotIn("portal_auth_flows", snapshot)
         self.assertNotIn("portal_sessions", snapshot)
-        self.assertEqual(len(seen), 6 + len(db.PORTAL_BACKUP_COLUMNS))
+        self.assertEqual(len(seen), 7 + len(db.PORTAL_BACKUP_COLUMNS))
 
 
 if __name__ == "__main__":
