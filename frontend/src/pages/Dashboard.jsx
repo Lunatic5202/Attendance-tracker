@@ -48,6 +48,7 @@ export default function Dashboard() {
     }
     load()
     const timer = setInterval(() => { if (!document.hidden) load() }, 15000)
+    if (!date) { setLoading(false); return () => { cancelled = true; clearInterval(timer) } }
     const days = Array.from({ length: 7 }, (_, i) => {
       const day = new Date(date + 'T12:00:00Z')
       day.setUTCDate(day.getUTCDate() - 6 + i)
@@ -103,7 +104,7 @@ export default function Dashboard() {
             type="date"
             className="input"
             value={date}
-            onChange={(e) => setDate(e.target.value)}
+            onChange={(e) => { if (e.target.value) setDate(e.target.value) }}
           />
           <button className="btn ghost sm" onClick={() => navigate('scan')}>Live Scan →</button>
         </div>
