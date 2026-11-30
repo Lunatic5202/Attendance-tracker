@@ -94,6 +94,9 @@ export const api = {
   },
   stats: (date) => req(`/stats${date ? `?date=${date}` : ''}`),
   departments: () => req('/departments'),
+  rangeReport: (filters) => req('/reports/range?' + new URLSearchParams(filters)),
+  reportExportUrl: (filters) => BASE + '/reports/export?' + new URLSearchParams(filters),
+  liveSessions: () => req('/reports/live'),
 
   excelStatus: () => req('/excel/status'),
   excelSync: () => req('/excel/sync', { method: 'POST' }),
