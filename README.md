@@ -716,6 +716,20 @@ The portal is served at `/portal/` and uses the existing attendance database. Em
 
 In the BT Projects Entra tenant, register a single-tenant **Web** app with redirect URI `https://attendance-tracker-v4sa.onrender.com/portal/auth/callback`. Grant delegated Microsoft Graph **User.Read**. Set the app ID and client secret as `PORTAL_ENTRA_CLIENT_ID` and `PORTAL_ENTRA_CLIENT_SECRET` in the Render service environment, then deploy. The initial HR account is `intern@btprojects.co.in`. The portal fails closed until Microsoft configuration is present. Sign-in holds an encrypted, one-use authorization flow server-side and issues a time-limited, secure session cookie. The underlying kiosk remains at its current address.
 
+#### What staff and HR see
+
+| Page | Staff | HR account |
+|---|---|---|
+| Home, attendance, tasks, to-dos, salary slips, my details | Their own only | Only if HR also links an employee record |
+| Notices, documents | Read | Read, add and remove |
+| People | Name, department, job and linked work email of active staff | Same |
+| HR workspace | No access | Invites, access, tasks, salary slips, notices, documents, activity |
+
+- Clock times are stored in UTC and shown in Indian time.
+- Phone numbers never appear in People, because the kiosk accepts a phone number as a check-in fallback. My details shows only the last four digits to their owner.
+- Documents are https links. The files, and the rules on who can open them, stay in SharePoint or OneDrive.
+- Notices and document links are encrypted at rest and included in the PostgreSQL backup. Backups made before these pages existed still restore.
+
 #### Portal rollout and recovery
 
 - Enable Microsoft Entra MFA for the portal application through a Conditional Access policy where available. Verify the policy applies to the HR account before it publishes live payroll. Deploy and verify with the HR account and a separate employee account. Try an outside address and verify HR can suspend the employee's access.

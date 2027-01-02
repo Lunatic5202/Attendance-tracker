@@ -1,6 +1,9 @@
 """Company sign-in, employee access and protected payroll on Render."""
 
+import io
+import json
 import os
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,7 +11,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from backend import database, main, web_portal_auth as auth, web_portal_storage as storage
+from backend import database, main, portal_recovery, web_portal_auth as auth, web_portal_storage as storage
 
 ORIGIN = auth.DEFAULT_ORIGIN
 DIRECTORY_IDS = [
@@ -113,3 +116,109 @@ class WorkPortalTests(unittest.TestCase):
             self.assertEqual(changed.status_code, 200)
         self.assertEqual({item["action"] for item in self.client.get("/portal/api/admin/audit").json()},
                          {"invite_issued", "slip_published", "access_suspended", "access_restored"})
+
+    def link_member(self):
+        """HR invites EMP001 and that employee links their account; returns signed in as them."""
+        self.sign_in(DIRECTORY_IDS[0], "intern@btprojects.co.in")
+        code = self.client.post("/portal/api/admin/invite", headers=self.origin_headers,
+                                json={"employee_id": "EMP001", "email": "member@btprojects.co.in"}).json()["code"]
+        self.sign_in(DIRECTORY_IDS[1], "member@btprojects.co.in")
+        self.assertEqual(self.client.post("/portal/api/activate", headers=self.origin_headers,
+                                          json={"code": code}).status_code, 200)
+
+    def test_shared_pages_need_an_active_account_and_only_hr_can_change_them(self):
+        shared = ("announcements", "links", "people")
+        for page in shared:
+            self.assertEqual(self.client.get("/portal/api/" + page).status_code, 401)
+        self.sign_in(DIRECTORY_IDS[1], "member@btprojects.co.in")
+        for page in (*shared, "details"):
+            self.assertEqual(self.client.get("/portal/api/" + page).status_code, 403)
+        self.link_member()
+        for page in (*shared, "details"):
+            self.assertEqual(self.client.get("/portal/api/" + page).status_code, 200)
+        notice = {"title": "Holiday", "body": "Office closed."}
+        form = {"title": "Leave form", "category": "Forms", "url": "https://files.example.test/leave"}
+        for path, body in (("announcements", notice), ("links", form)):
+            self.assertEqual(self.client.post("/portal/api/admin/" + path, headers=self.origin_headers,
+                                              json=body).status_code, 403)
+            self.assertEqual(self.client.delete("/portal/api/admin/" + path + "/any",
+                                                headers=self.origin_headers).status_code, 403)
+        self.assertEqual(self.client.get("/portal/api/admin/candidates").status_code, 403)
+        storage.write("UPDATE portal_accounts SET suspended=1 WHERE employee_id=?", "EMP001")
+        for page in (*shared, "details"):
+            self.assertEqual(self.client.get("/portal/api/" + page).status_code, 403)
+
+    def test_hr_posts_and_removes_notices_and_documents(self):
+        self.sign_in(DIRECTORY_IDS[0], "intern@btprojects.co.in")
+        post = lambda path, body: self.client.post("/portal/api/admin/" + path, headers=self.origin_headers, json=body)
+        self.assertEqual(post("announcements", {"title": "First", "body": "One", "pinned": True}).status_code, 200)
+        self.assertEqual(post("announcements", {"title": "Second", "body": "Two"}).status_code, 200)
+        self.assertEqual(post("announcements", {"title": " ", "body": "Two"}).status_code, 400)
+        notices = self.client.get("/portal/api/announcements").json()
+        self.assertEqual([item["title"] for item in notices], ["First", "Second"])
+        self.assertNotIn("author_email", notices[0])
+        self.assertTrue(storage.first("SELECT body FROM portal_announcements")["body"].startswith("v1:"))
+
+        good = {"title": "Leave form", "category": "Forms", "url": "https://files.example.test/a?b=c", "quick": True}
+        self.assertEqual(post("links", good).status_code, 200)
+        for url in ("http://files.example.test/", "javascript:alert(1)", "https://", "https://user@files.example.test/",
+                    "https://files.example.test/a b", "https:\\\\files.example.test", "//files.example.test",
+                    "https://files.example.test:port/", "https://files.example.test/" + "a" * 1000, 7, None):
+            self.assertEqual(post("links", {**good, "url": url}).status_code, 400, url)
+        self.assertEqual(post("links", {**good, "category": "Payroll"}).status_code, 400)
+        stored = self.client.get("/portal/api/links").json()
+        self.assertEqual([(item["url"], item["quick"]) for item in stored], [(good["url"], 1)])
+
+        for path, item in (("announcements", notices[0]), ("links", stored[0])):
+            target = f"/portal/api/admin/{path}/{item['id']}"
+            self.assertEqual(self.client.delete(target).status_code, 403)
+            self.assertEqual(self.client.delete(target, headers=self.origin_headers).status_code, 200)
+            self.assertEqual(self.client.delete(target, headers=self.origin_headers).status_code, 404)
+        self.assertEqual(len(self.client.get("/portal/api/announcements").json()), 1)
+        self.assertEqual(self.client.get("/portal/api/links").json(), [])
+        self.assertEqual({item["action"] for item in self.client.get("/portal/api/admin/audit").json()},
+                         {"notice_posted", "notice_removed", "link_added", "link_removed"})
+
+    def test_people_and_details_keep_phone_numbers_private(self):
+        main.store.update_employee("EMP001", {"phone": main.security.encrypt_text("+91 90000 00042"),
+                                              "email": main.security.encrypt_text("private@example.test")})
+        main.store.update_employee("EMP002", {"phone": main.security.encrypt_text("9000000043")})
+        self.link_member()
+        listing = self.client.get("/portal/api/people")
+        self.assertEqual({item["name"]: item["email"] for item in listing.json()},
+                         {"EMP001": "member@btprojects.co.in", "EMP002": ""})
+        for item in listing.json():
+            self.assertEqual(set(item), {"name", "dept", "role", "email"})
+        details = self.client.get("/portal/api/details")
+        self.assertEqual(details.json()["phone_ending"], "0042")
+        self.assertEqual(details.json()["email"], "member@btprojects.co.in")
+        for response in (listing, details):
+            for private in ("90000", "private@example.test"):
+                self.assertNotIn(private, response.text)
+        main.store.update_employee("EMP002", {"is_active": 0})
+        self.assertEqual(len(self.client.get("/portal/api/people").json()), 1)
+
+    def test_hr_sees_who_is_waiting_and_latest_slip_month_without_amounts(self):
+        self.link_member()
+        self.sign_in(DIRECTORY_IDS[0], "intern@btprojects.co.in")
+        self.assertEqual(self.client.get("/portal/api/admin/candidates").json(),
+                         [{"employee_id": "EMP002", "name": "EMP002"}])
+        for period in ("2026-11", "2026-10"):
+            self.client.post("/portal/api/admin/slips", headers=self.origin_headers,
+                             json={"employee_id": "EMP001", "period": period, "earnings": 3100000, "deductions": 0})
+        roster = self.client.get("/portal/api/admin/employees").json()
+        self.assertEqual(roster[0]["last_slip"], "2026-11")
+        self.assertEqual(set(roster[0]), {"employee_id", "linked", "suspended", "name", "last_slip"})
+
+    def test_backups_from_before_notices_still_restore(self):
+        tables = {table: [] for table in database.PORTAL_BACKUP_COLUMNS if table not in database.PORTAL_BACKUP_OPTIONAL}
+        tables["portal_accounts"] = [{"employee_id": "EMP001", "directory_id": None,
+                                      "email": "member@btprojects.co.in", "suspended": 0}]
+        payload = io.BytesIO()
+        with tarfile.open(fileobj=payload, mode="w:gz") as archive:
+            content = json.dumps(tables).encode()
+            entry = tarfile.TarInfo("attendance-data.json")
+            entry.size = len(content)
+            archive.addfile(entry, io.BytesIO(content))
+        counts = portal_recovery.restore_archive(main.security.fernet().encrypt(payload.getvalue()))
+        self.assertEqual((counts["portal_accounts"], counts["portal_announcements"], counts["portal_links"]), (1, 0, 0))

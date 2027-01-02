@@ -371,7 +371,11 @@ PORTAL_BACKUP_COLUMNS = {
     "portal_tasks": ("id", "employee_id", "title", "description", "due", "priority", "status", "created_at"),
     "portal_slips": ("employee_id", "period", "payroll", "published_at"),
     "portal_audit": ("id", "actor_id", "actor_email", "action", "employee_id", "occurred_at"),
+    "portal_announcements": ("id", "title", "body", "pinned", "author_email", "created_at"),
+    "portal_links": ("id", "title", "category", "url", "quick", "created_at"),
 }
+# Added after the first portal release, so older backups do not contain them.
+PORTAL_BACKUP_OPTIONAL = {"portal_announcements", "portal_links"}
 
 
 def export_snapshot() -> dict:

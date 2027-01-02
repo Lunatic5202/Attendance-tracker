@@ -23,6 +23,8 @@ def restore_archive(encrypted_archive):
     if not isinstance(snapshot, dict):
         raise ValueError("Invalid PostgreSQL export.")
     for table, fields in database.PORTAL_BACKUP_COLUMNS.items():
+        if table in database.PORTAL_BACKUP_OPTIONAL:
+            snapshot.setdefault(table, [])
         records = snapshot.get(table)
         if not isinstance(records, list) or any(
             not isinstance(row, dict) or set(row) != set(fields) for row in records

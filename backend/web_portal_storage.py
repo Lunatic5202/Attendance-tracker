@@ -80,6 +80,14 @@ def init():
                 id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, actor_email TEXT NOT NULL,
                 action TEXT NOT NULL, employee_id TEXT NOT NULL, occurred_at BIGINT NOT NULL
             )""",
+            """CREATE TABLE IF NOT EXISTS portal_announcements (
+                id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0,
+                author_email TEXT NOT NULL, created_at BIGINT NOT NULL
+            )""",
+            """CREATE TABLE IF NOT EXISTS portal_links (
+                id TEXT PRIMARY KEY, title TEXT NOT NULL, category TEXT NOT NULL, url TEXT NOT NULL,
+                quick INTEGER NOT NULL DEFAULT 0, created_at BIGINT NOT NULL
+            )""",
             "CREATE INDEX IF NOT EXISTS portal_audit_recent ON portal_audit(occurred_at, id)",
             "CREATE INDEX IF NOT EXISTS portal_flows_expiry ON portal_auth_flows(expires)",
             "CREATE INDEX IF NOT EXISTS portal_sessions_expiry ON portal_sessions(expires)",

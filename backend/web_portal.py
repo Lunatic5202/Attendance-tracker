@@ -7,6 +7,7 @@ import time
 from datetime import date
 from pathlib import Path
 from sqlite3 import IntegrityError
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request
@@ -28,6 +29,7 @@ router.include_router(auth_router)
 ASSETS = Path(__file__).with_name("portal_web")
 STATUSES = ("To do", "In progress", "Done")
 PRIORITIES = ("Low", "Normal", "High")
+LINK_CATEGORIES = ("Forms", "Policies", "Projects", "Microsoft 365", "Other")
 EMPLOYEE_ID = re.compile(r"[A-Za-z0-9_-]{1,60}")
 
 
@@ -48,6 +50,66 @@ def tracker_profile(row):
         "dept": decrypt_text(row.get("department")) or "",
         "category": attendance.normalise_category(row.get("category")),
     }
+
+
+def own_details(profile, email):
+    """What the tracker holds about the signed-in person. The phone number also works at the
+    kiosk as a check-in fallback, so only its last digits are shown."""
+    row = store.get_active_employee(profile["employee_id"]) or {}
+    phone = re.sub(r"\D", "", decrypt_text(row.get("phone")) or "")
+    return {**profile, "role": decrypt_text(row.get("role")) or "", "email": email, "phone_ending": phone[-4:]}
+
+
+def people():
+    """Company directory: work details only. Phone numbers and tracker email addresses are
+    left out, and a work email appears only once its owner has signed in with it."""
+    emails = {
+        row["employee_id"]: row["email"]
+        for row in query("SELECT employee_id,email FROM portal_accounts WHERE directory_id IS NOT NULL AND suspended=0")
+    }
+    entries = [
+        {
+            "name": decrypt_text(row.get("name")) or "",
+            "dept": decrypt_text(row.get("department")) or "",
+            "role": decrypt_text(row.get("role")) or "",
+            "email": emails.get(row["id"], ""),
+        }
+        for row in store.employees() if row["is_active"]
+    ]
+    return sorted(entries, key=lambda item: item["name"].lower())
+
+
+def announcements():
+    records = query("""SELECT id,title,body,pinned,created_at FROM portal_announcements
+        ORDER BY pinned DESC,created_at DESC,id LIMIT 50""")
+    for item in records:
+        item["title"] = decrypt_text(item["title"])
+        item["body"] = decrypt_text(item["body"])
+    return records
+
+
+def links():
+    records = query("SELECT id,title,category,url,quick FROM portal_links ORDER BY created_at DESC,id LIMIT 250")
+    for item in records:
+        item["title"] = decrypt_text(item["title"])
+        item["url"] = decrypt_text(item["url"])
+    return sorted(records, key=lambda item: (LINK_CATEGORIES.index(item["category"]), item["title"].lower()))
+
+
+def safe_link(value):
+    """Return an https address with a plain host name, or an empty string."""
+    if not value or len(value) > 1000 or re.search(r"[\s\x00-\x1f\x7f\\]", value):
+        return ""
+    try:
+        parts = urlsplit(value)
+        host = parts.hostname or ""
+        parts.port
+    except ValueError:
+        return ""
+    return value if parts.scheme == "https" and "." in host and "@" not in parts.netloc else ""
+
+
+SHARED_PAGES = {"announcements": announcements, "links": links, "people": people}
 
 
 def tracker_history(employee_id):
@@ -180,16 +242,58 @@ def publish_slip(identity, employee_id, body, now):
     return {"ok": True}
 
 
+def shared_admin_api(identity, path, method, body):
+    """HR publishes or removes what every member of staff can see."""
+    kind, _, item_id = path.partition("/")
+    now = int(time.time())
+    if method == "DELETE" and item_id:
+        table, action = (("portal_announcements", "notice_removed") if kind == "announcements"
+                         else ("portal_links", "link_removed"))
+        removed = audit_write(identity, action, "", f"DELETE FROM {table} WHERE id=?", item_id)
+        required(removed, 404, "That item has already been removed.")
+        return {"ok": True}
+    required(method == "POST" and not item_id, 404, "Page not found.")
+    title = text(body, "title", 120)
+    if kind == "announcements":
+        message = text(body, "body", 2000)
+        required(title and message, 400, "Enter a title and a message.")
+        audit_write(
+            identity, "notice_posted", "", "INSERT INTO portal_announcements VALUES (?,?,?,?,?,?)",
+            str(uuid4()), encrypt_text(title), encrypt_text(message), int(body.get("pinned") is True),
+            identity["email"], now,
+        )
+        return {"ok": True}
+    url = safe_link(text(body, "url", 1001))
+    required(title and body.get("category") in LINK_CATEGORIES, 400, "Enter a name and choose a type.")
+    required(url, 400, "Paste the full link. It must start with https://")
+    audit_write(
+        identity, "link_added", "", "INSERT INTO portal_links VALUES (?,?,?,?,?,?)",
+        str(uuid4()), encrypt_text(title), body["category"], encrypt_text(url), int(body.get("quick") is True), now,
+    )
+    return {"ok": True}
+
+
 def admin_api(identity, path, method, body):
     if (path, method) == ("audit", "GET"):
         return query("""SELECT actor_email,action,employee_id,occurred_at FROM portal_audit
             ORDER BY occurred_at DESC,id DESC LIMIT 50""")
     if (path, method) == ("employees", "GET"):
         roster = query("SELECT employee_id, directory_id IS NOT NULL AS linked, suspended FROM portal_accounts ORDER BY employee_id")
+        latest = {row["employee_id"]: row["period"] for row in query(
+            "SELECT employee_id,MAX(period) AS period FROM portal_slips GROUP BY employee_id")}
         for item in roster:
             row = store.get_employee(item["employee_id"])
             item["name"] = tracker_profile(row)["name"] if row else item["employee_id"]
+            item["last_slip"] = latest.get(item["employee_id"], "")
         return roster
+    if (path, method) == ("candidates", "GET"):
+        joined = {row["employee_id"] for row in query(
+            "SELECT employee_id FROM portal_accounts WHERE directory_id IS NOT NULL OR suspended<>0")}
+        waiting = [tracker_profile(row) for row in store.employees() if row["is_active"] and row["id"] not in joined]
+        return sorted(({key: item[key] for key in ("employee_id", "name")} for item in waiting),
+                      key=lambda item: item["name"].lower())
+    if path.split("/")[0] in ("announcements", "links"):
+        return shared_admin_api(identity, path, method, body)
     if (path, method) == ("invite", "POST"):
         return invite(identity, body)
     if (path, method) == ("tasks", "GET"):
@@ -277,8 +381,13 @@ def dispatch(request, path, body):
     if (path, method) == ("activate", "POST"):
         required(not profile and not suspended, 409, "This account is already linked or suspended.")
         return activate(identity, body)
+    required(profile or (admin and not suspended), 403, "Activate an active employee account first.")
+    if path in SHARED_PAGES and method == "GET":
+        return SHARED_PAGES[path]()
     required(profile, 403, "Activate an active employee account first.")
     employee_id = profile["employee_id"]
+    if (path, method) == ("details", "GET"):
+        return own_details(profile, identity["email"])
     if (path, method) == ("attendance", "GET"):
         return tracker_history(employee_id)
     if (path, method) == ("tasks", "GET"):
